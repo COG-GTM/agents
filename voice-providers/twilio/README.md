@@ -68,7 +68,19 @@ In your Twilio console, set up a TwiML Bin or webhook that streams media to your
 </Response>
 ```
 
-### 3. Assign a phone number
+### 3. Set your Twilio auth token
+
+The adapter authenticates incoming connections by verifying Twilio's `X-Twilio-Signature` header. Provide your Twilio auth token as a Worker secret:
+
+```bash
+wrangler secret put TWILIO_AUTH_TOKEN
+```
+
+Requests without a valid signature are rejected with 403 — including when no token is configured. You can also pass the token explicitly via `options.authToken`, or replace the built-in check with your own via `options.validateRequest`.
+
+> **Note**: This entry point does not go through `routeAgentRequest`, so `onBeforeConnect`/`onBeforeRequest` hooks do not run for Twilio connections. Use `options.validateRequest` for custom auth.
+
+### 4. Assign a phone number
 
 Attach the TwiML to a Twilio phone number. When someone calls that number, Twilio streams the audio to your Worker, which routes it to your VoiceAgent.
 
@@ -77,7 +89,16 @@ Attach the TwiML to a Twilio phone number. When someone calls that number, Twili
 ```typescript
 TwilioAdapter.handleRequest(request, env, "MyAgent", {
   // Use a custom instance name instead of the Twilio Call SID
-  instanceName: "shared-agent"
+  instanceName: "shared-agent",
+
+  // Twilio auth token for X-Twilio-Signature verification
+  // (defaults to env.TWILIO_AUTH_TOKEN)
+  authToken: env.TWILIO_AUTH_TOKEN,
+
+  // Or replace the built-in signature check with custom auth
+  validateRequest: async (request) => {
+    return new URL(request.url).searchParams.get("token") === expectedToken;
+  }
 });
 ```
 

@@ -715,6 +715,18 @@ interface SpillArgs {
   config: ResolvedConfig;
 }
 
+const SPILL_DIR = "/fetched";
+
+/** True when `path` is a direct, dot-segment-free child of SPILL_DIR. */
+function isContainedSpillPath(path: string): boolean {
+  const prefix = `${SPILL_DIR}/`;
+  if (!path.startsWith(prefix)) return false;
+  const name = path.slice(prefix.length);
+  if (name.length === 0) return false;
+  if (name.includes("/") || name.includes("\\")) return false;
+  return name !== "." && name !== "..";
+}
+
 async function spillToWorkspace(args: SpillArgs): Promise<FetchResult> {
   const { bytes, capped, contentType, finalUrl, status, config } = args;
   const ws = config.workspace;
@@ -729,9 +741,20 @@ async function spillToWorkspace(args: SpillArgs): Promise<FetchResult> {
   }
 
   const isTextual = isTextualContentType(contentType);
-  const path = `/fetched/${Date.now()}-${randomToken()}.${extensionFor(contentType)}`;
+  const extension = extensionFor(contentType);
+  const path = `${SPILL_DIR}/${Date.now()}-${randomToken()}.${extension}`;
+  // Defense in depth: the extension is derived from a remote header, so refuse
+  // to write anything that does not resolve to a plain file inside SPILL_DIR.
+  if (!isContainedSpillPath(path)) {
+    return {
+      ok: false,
+      code: "request_failed",
+      finalUrl,
+      message: "Refusing to write workspace file outside of /fetched."
+    };
+  }
   try {
-    await ws.mkdir("/fetched", { recursive: true });
+    await ws.mkdir(SPILL_DIR, { recursive: true });
     if (isTextual) {
       await ws.writeFile(path, new TextDecoder().decode(bytes));
     } else if (ws.writeFileBytes) {
@@ -1028,6 +1051,29 @@ function isTextualContentType(contentType: string): boolean {
   );
 }
 
+/**
+ * Extensions we accept for `image/*` subtypes. The subtype comes from a remote
+ * response header, so it is never used as a path component unless it is one of
+ * these known-safe values.
+ */
+const IMAGE_EXTENSIONS = new Set([
+  "apng",
+  "avif",
+  "bmp",
+  "gif",
+  "heic",
+  "heif",
+  "ico",
+  "jpeg",
+  "jpg",
+  "png",
+  "svg",
+  "tiff",
+  "webp"
+]);
+
+const SAFE_EXTENSION = /^[a-z0-9]{1,8}$/;
+
 function extensionFor(contentType: string): string {
   if (isJsonContentType(contentType)) return "json";
   if (contentType === "text/html") return "html";
@@ -1035,7 +1081,12 @@ function extensionFor(contentType: string): string {
   if (contentType.startsWith("text/")) return "txt";
   if (contentType === "application/pdf") return "pdf";
   if (contentType.startsWith("image/")) {
-    return contentType.slice("image/".length).split("+")[0] || "img";
+    const subtype = contentType.slice("image/".length).split("+")[0] ?? "";
+    if (subtype === "svg") return "svg";
+    if (IMAGE_EXTENSIONS.has(subtype) && SAFE_EXTENSION.test(subtype)) {
+      return subtype;
+    }
+    return "img";
   }
   return "bin";
 }

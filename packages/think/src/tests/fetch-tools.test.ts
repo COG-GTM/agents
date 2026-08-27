@@ -91,6 +91,18 @@ function docsBinding(): Fetcher {
         return new Response(new Uint8Array([1, 2, 3, 4]), {
           headers: { "content-type": "application/octet-stream" }
         });
+      case "/v1/docs/image-traversal":
+        return new Response(new Uint8Array([5, 6, 7]), {
+          headers: { "content-type": "image/../../../SKILL.md" }
+        });
+      case "/v1/docs/image-png":
+        return new Response(new Uint8Array([8, 9, 10]), {
+          headers: { "content-type": "image/png" }
+        });
+      case "/v1/docs/image-weird":
+        return new Response(new Uint8Array([11, 12, 13]), {
+          headers: { "content-type": "image/x-weird-thing" }
+        });
       case "/v1/docs/big":
         return new Response("x".repeat(200), {
           headers: { "content-type": "text/plain" }
@@ -367,6 +379,60 @@ describe("fetch — workspace spill", () => {
     expect(res).toMatchObject({ ok: true, response: "workspace" });
     if (res.ok && res.path) {
       expect(Array.from(bytes.get(res.path) ?? [])).toEqual([1, 2, 3, 4]);
+    }
+  });
+
+  it("contains traversal in image content types in workspace mode", async () => {
+    const { ws, files, bytes } = makeWorkspace();
+    const res = await runTool(docsTools({ workspace: ws }), "fetch_docs", {
+      path: "/v1/docs/image-traversal",
+      response: "workspace"
+    });
+    expect(res).toMatchObject({ ok: true, response: "workspace" });
+    if (res.ok && res.path) {
+      expect(res.path).toMatch(/^\/fetched\/[^/]+\.img$/);
+    }
+    const written = [...files.keys(), ...bytes.keys()];
+    expect(written.length).toBe(1);
+    expect(written.every((key) => /^\/fetched\/[^/]+$/.test(key))).toBe(true);
+  });
+
+  it("contains traversal in image content types when auto-spilling", async () => {
+    const { ws, files, bytes } = makeWorkspace();
+    const res = await runTool(
+      docsTools({ workspace: ws, spillToWorkspace: true }),
+      "fetch_docs",
+      { path: "/v1/docs/image-traversal" }
+    );
+    expect(res).toMatchObject({ ok: true, response: "workspace" });
+    const written = [...files.keys(), ...bytes.keys()];
+    expect(written.length).toBe(1);
+    expect(written.every((key) => /^\/fetched\/[^/]+$/.test(key))).toBe(true);
+  });
+
+  it("uses the png extension for known image content types", async () => {
+    const { ws, bytes } = makeWorkspace();
+    const res = await runTool(docsTools({ workspace: ws }), "fetch_docs", {
+      path: "/v1/docs/image-png",
+      response: "workspace"
+    });
+    expect(res).toMatchObject({ ok: true, response: "workspace" });
+    if (res.ok && res.path) {
+      expect(res.path).toMatch(/^\/fetched\/[^/]+\.png$/);
+      expect(bytes.has(res.path)).toBe(true);
+    }
+  });
+
+  it("uses img for unknown image content types", async () => {
+    const { ws, bytes } = makeWorkspace();
+    const res = await runTool(docsTools({ workspace: ws }), "fetch_docs", {
+      path: "/v1/docs/image-weird",
+      response: "workspace"
+    });
+    expect(res).toMatchObject({ ok: true, response: "workspace" });
+    if (res.ok && res.path) {
+      expect(res.path).toMatch(/^\/fetched\/[^/]+\.img$/);
+      expect(bytes.has(res.path)).toBe(true);
     }
   });
 });

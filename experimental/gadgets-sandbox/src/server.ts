@@ -51,6 +51,12 @@ import { z } from "zod";
 // Types
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * SANDBOX_AUTH_TOKEN is a Worker secret (`wrangler secret put SANDBOX_AUTH_TOKEN`
+ * for deploys, `.dev.vars` locally), so it is not part of the generated Env.
+ */
+type SandboxEnv = Env & { SANDBOX_AUTH_TOKEN?: string };
+
 export type SandboxState = {
   customers: CustomerRecord[];
   executions: ExecutionRecord[];
@@ -113,11 +119,28 @@ export class CustomerDatabase extends Agent<Env> {
     }
   }
 
+  /** Read-only entry point: a single SELECT statement, nothing else. */
   query(sqlText: string): Record<string, unknown>[] {
+    assertSingleStatement(sqlText);
+    if (leadingSqlKeyword(sqlText) !== "SELECT") {
+      throw new Error("query() only accepts a single SELECT statement");
+    }
     return [...this._db.exec(sqlText).toArray()] as Record<string, unknown>[];
   }
 
+  /** Write entry point: a single INSERT/UPDATE/DELETE statement. */
   execute(sqlText: string): { success: boolean } {
+    assertSingleStatement(sqlText);
+    const keyword = leadingSqlKeyword(sqlText);
+    if (
+      keyword !== "INSERT" &&
+      keyword !== "UPDATE" &&
+      keyword !== "DELETE"
+    ) {
+      throw new Error(
+        "execute() only accepts a single INSERT, UPDATE, or DELETE statement"
+      );
+    }
     this._db.exec(sqlText);
     return { success: true };
   }
@@ -128,6 +151,52 @@ export class CustomerDatabase extends Agent<Env> {
         .exec("SELECT id, name, email, tier, region FROM customers ORDER BY id")
         .toArray()
     ] as CustomerRecord[];
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SQL statement guards for CustomerDatabase
+//
+// `SqlStorage.exec()` accepts multiple statements of any kind, so caller-
+// supplied SQL is constrained before it reaches the database: exactly one
+// statement, and only the verb each entry point is meant for. Everything
+// else (DROP, ALTER, PRAGMA, ATTACH, batched statements, CTE-wrapped
+// writes) is rejected.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Strips leading whitespace and SQL comments, returns the remainder. */
+function stripSqlPrelude(sqlText: string): string {
+  let s = sqlText.trim();
+  for (;;) {
+    if (s.startsWith("--")) {
+      const end = s.indexOf("\n");
+      if (end === -1) return "";
+      s = s.slice(end + 1).trim();
+    } else if (s.startsWith("/*")) {
+      const end = s.indexOf("*/");
+      if (end === -1) return "";
+      s = s.slice(end + 2).trim();
+    } else {
+      return s;
+    }
+  }
+}
+
+/** First keyword of the statement, uppercased (e.g. "SELECT"). */
+function leadingSqlKeyword(sqlText: string): string {
+  const body = stripSqlPrelude(sqlText);
+  const match = body.match(/^[A-Za-z]+/);
+  return match ? match[0].toUpperCase() : "";
+}
+
+/**
+ * Rejects batched SQL. Any interior semicolon is refused — including inside
+ * string literals, which is intentionally strict for this demo.
+ */
+function assertSingleStatement(sqlText: string): void {
+  const body = stripSqlPrelude(sqlText).replace(/;+\s*$/, "");
+  if (body.includes(";")) {
+    throw new Error("Only a single SQL statement is allowed");
   }
 }
 
@@ -503,11 +572,49 @@ Write clean, readable code. Handle errors gracefully.`,
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Authentication
+//
+// Every agent request — WebSocket connects and plain HTTP alike — must carry
+// the shared access token, either as an `Authorization: Bearer` header or as
+// a `?token=` query parameter (browsers can't set headers on WebSocket
+// upgrades). If SANDBOX_AUTH_TOKEN is not configured, all agent access is
+// refused (fail closed).
+// ─────────────────────────────────────────────────────────────────────────────
+
+const encoder = new TextEncoder();
+
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+  if (aBytes.byteLength !== bBytes.byteLength) return false;
+  return crypto.subtle.timingSafeEqual(aBytes, bBytes);
+}
+
+function authorize(request: Request, env: SandboxEnv): Response | void {
+  const secret = env.SANDBOX_AUTH_TOKEN;
+  if (!secret) {
+    return new Response(
+      "Sandbox is not configured: set the SANDBOX_AUTH_TOKEN secret",
+      { status: 503 }
+    );
+  }
+  const authHeader = request.headers.get("Authorization");
+  const token = authHeader?.startsWith("Bearer ")
+    ? authHeader.slice("Bearer ".length)
+    : (new URL(request.url).searchParams.get("token") ?? "");
+  if (!timingSafeStringEqual(token, secret)) {
+    return new Response("Unauthorized", { status: 401 });
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env) {
     return (
-      (await routeAgentRequest(request, env)) ||
-      new Response("Not found", { status: 404 })
+      (await routeAgentRequest(request, env, {
+        onBeforeConnect: (req) => authorize(req, env as SandboxEnv),
+        onBeforeRequest: (req) => authorize(req, env as SandboxEnv)
+      })) || new Response("Not found", { status: 404 })
     );
   }
 } satisfies ExportedHandler<Env>;

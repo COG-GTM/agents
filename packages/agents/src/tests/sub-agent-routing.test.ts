@@ -312,6 +312,115 @@ describe("onBeforeSubAgent hook — allow / reject / mutate", () => {
   });
 });
 
+describe("onBeforeSubAgent hook — WebSocket connects", () => {
+  const SUB_AGENT_OUTER_URL_HEADER = "x-cf-agents-subagent-url";
+
+  async function connectWithSpoofedOuterUrl(
+    parent: string,
+    childClass: string,
+    child: string
+  ): Promise<Response> {
+    // A plain connect to the parent (no `/sub/` in the URL) that claims,
+    // via the internal routing header, to have been routed to a child.
+    return exports.default.fetch(
+      `http://x/agents/hooking-sub-agent-parent/${parent}`,
+      {
+        headers: {
+          Upgrade: "websocket",
+          [SUB_AGENT_OUTER_URL_HEADER]:
+            `http://x/agents/hooking-sub-agent-parent/${parent}` +
+            `/sub/${childClass}/${child}`
+        }
+      }
+    );
+  }
+
+  it("gates a client-supplied outer-URL header instead of trusting it", async () => {
+    const parent = uniqueName();
+    const child = uniqueName();
+
+    const parentStub = await getAgentByName(env.HookingSubAgentParent, parent);
+    await parentStub.setHookMode("deny-404");
+
+    const res = await connectWithSpoofedOuterUrl(
+      parent,
+      "counter-sub-agent",
+      child
+    );
+    expect(res.status).toBe(101);
+
+    // The hook ran for the header-derived target, and the rejection kept
+    // the framework from resolving (and lazily creating) the child facet.
+    expect(await parentStub.hookCount("called")).toBe(1);
+    expect(await parentStub.hookCount("class:CounterSubAgent")).toBe(1);
+    expect(await parentStub.hasSubAgent("CounterSubAgent", child)).toBe(false);
+  });
+
+  it("still routes a header-derived connect the hook allows", async () => {
+    const parent = uniqueName();
+    const child = uniqueName();
+
+    const parentStub = await getAgentByName(env.HookingSubAgentParent, parent);
+    await parentStub.setHookMode("allow");
+
+    const res = await connectWithSpoofedOuterUrl(
+      parent,
+      "counter-sub-agent",
+      child
+    );
+    expect(res.status).toBe(101);
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    try {
+      expect(await parentStub.hookCount("called")).toBe(1);
+      expect(await parentStub.hasSubAgent("CounterSubAgent", child)).toBe(true);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it("runs the hook exactly once on a canonical /sub/ WebSocket connect", async () => {
+    const parent = uniqueName();
+    const child = uniqueName();
+
+    const parentStub = await getAgentByName(env.HookingSubAgentParent, parent);
+    await parentStub.setHookMode("allow");
+
+    const res = await exports.default.fetch(
+      `http://x/agents/hooking-sub-agent-parent/${parent}` +
+        `/sub/counter-sub-agent/${child}`,
+      { headers: { Upgrade: "websocket" } }
+    );
+    expect(res.status).toBe(101);
+    const ws = res.webSocket as WebSocket;
+    ws.accept();
+    try {
+      // `fetch()` gates the route and signs the outer URL it hands to the
+      // socket, so the connect path must not gate a second time.
+      expect(await parentStub.hookCount("called")).toBe(1);
+      expect(await parentStub.hasSubAgent("CounterSubAgent", child)).toBe(true);
+    } finally {
+      ws.close();
+    }
+  });
+
+  it("rejects a spoofed connect in strict-registry mode", async () => {
+    const parent = uniqueName();
+    const child = uniqueName();
+
+    const parentStub = await getAgentByName(env.HookingSubAgentParent, parent);
+    await parentStub.setHookMode("strict-registry");
+
+    const res = await connectWithSpoofedOuterUrl(
+      parent,
+      "counter-sub-agent",
+      child
+    );
+    expect(res.status).toBe(101);
+    expect(await parentStub.hasSubAgent("CounterSubAgent", child)).toBe(false);
+  });
+});
+
 describe("buildAgentPath", () => {
   it("requires a root Agent identity", () => {
     expect(() => buildAgentPath([])).toThrow(/at least one step/);

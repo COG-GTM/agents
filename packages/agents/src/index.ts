@@ -1191,6 +1191,16 @@ const CF_VOICE_IN_CALL_KEY = "_cf_voiceInCall";
 const CF_SUB_AGENT_OUTER_URL_KEY = "_cf_subAgentOuterUrl";
 const CF_SUB_AGENT_TAGS_KEY = "_cf_subAgentTags";
 
+/**
+ * Header carrying the outer `/sub/...` URL of a WebSocket upgrade from the
+ * routing agent to the Durable Object that accepts the socket.
+ *
+ * External clients can set this header themselves, so a value is only
+ * treated as "already authorized" when it is prefixed with the receiving
+ * instance's own {@link Agent._cf_subAgentOuterUrlToken}. Unsigned values
+ * are still honoured for routing, but the `onBeforeSubAgent` gate is run
+ * before the child facet is resolved.
+ */
 const SUB_AGENT_OUTER_URL_HEADER = "x-cf-agents-subagent-url";
 
 /**
@@ -2579,22 +2589,23 @@ export class Agent<
     const _onConnect = this.onConnect.bind(this);
     this.onConnect = async (connection: Connection, ctx: ConnectionContext) => {
       this._ensureConnectionWrapped(connection);
-      const subAgentOuterUrl = ctx.request.headers.get(
-        SUB_AGENT_OUTER_URL_HEADER
-      );
-      if (subAgentOuterUrl) {
+      const outerUrl = this._cf_readSubAgentOuterUrlHeader(ctx.request);
+      if (outerUrl) {
         this._unsafe_setConnectionFlag(
           connection,
           CF_SUB_AGENT_OUTER_URL_KEY,
-          subAgentOuterUrl
+          outerUrl.url
         );
       }
       // Lifecycle establishes the root socket/request context before entering
       // this wrapper. Do not carry root-owned native I/O into the facet RPC.
+      // The gate is skipped only when `fetch()` already ran it for this exact
+      // socket, which the signed header proves; anything else (including a
+      // client-supplied header on a plain connect) is gated here.
       if (
         await agentContext.exit(() =>
           this._cf_forwardSubAgentWebSocketConnect(connection, ctx.request, {
-            gate: false
+            gate: !outerUrl?.gated
           })
         )
       ) {
@@ -5928,7 +5939,10 @@ export class Agent<
       const acceptHeaders = new Headers(forwardReq.headers);
       const routedUrl = new URL(forwardReq.url);
       routedUrl.pathname = new URL(request.url).pathname;
-      acceptHeaders.set(SUB_AGENT_OUTER_URL_HEADER, routedUrl.toString());
+      acceptHeaders.set(
+        SUB_AGENT_OUTER_URL_HEADER,
+        this._cf_signSubAgentOuterUrl(routedUrl.toString())
+      );
       return this.lifecycle.fetch(
         new Request(forwardReq, { headers: acceptHeaders })
       );
@@ -6399,6 +6413,50 @@ export class Agent<
     return true;
   }
 
+  /**
+   * Per-instance secret prefixed onto {@link SUB_AGENT_OUTER_URL_HEADER}
+   * values this agent sets itself, after `onBeforeSubAgent` has run in
+   * {@link Agent.fetch}. It never leaves the isolate: the header is stripped
+   * before anything is forwarded to a child facet.
+   */
+  private readonly _cf_subAgentOuterUrlToken = crypto.randomUUID();
+
+  /** Signs an outer `/sub/...` URL as "the gate already ran for this socket". */
+  private _cf_signSubAgentOuterUrl(url: string): string {
+    return `${this._cf_subAgentOuterUrlToken} ${url}`;
+  }
+
+  /**
+   * Reads the outer `/sub/...` URL from an inbound upgrade request, reporting
+   * whether it was signed by this instance (`gated`) or supplied by the
+   * client (untrusted, must be gated before resolving the child).
+   */
+  private _cf_readSubAgentOuterUrlHeader(
+    request: Request
+  ): { url: string; gated: boolean } | null {
+    const value = request.headers.get(SUB_AGENT_OUTER_URL_HEADER);
+    if (!value) return null;
+    const separator = value.indexOf(" ");
+    if (
+      separator !== -1 &&
+      value.slice(0, separator) === this._cf_subAgentOuterUrlToken
+    ) {
+      return { url: value.slice(separator + 1), gated: true };
+    }
+    return { url: value, gated: false };
+  }
+
+  /**
+   * Copy of `headers` without the outer-URL header. Children derive their own
+   * target from `meta.uri`, so neither the trust token nor a client-supplied
+   * value has any business crossing the facet boundary.
+   */
+  private _cf_headersWithoutOuterUrl(headers: Headers): Headers {
+    const copy = new Headers(headers);
+    copy.delete(SUB_AGENT_OUTER_URL_HEADER);
+    return copy;
+  }
+
   private async _cf_resolveSubAgentConnection(
     connection: Connection,
     request?: Request,
@@ -6439,6 +6497,13 @@ export class Agent<
         name: match.childName
       });
       if (decision instanceof Response) {
+        // Drop the routing hint too, so hibernated message/close events for
+        // this socket cannot re-resolve the rejected child.
+        this._unsafe_setConnectionFlag(
+          connection,
+          CF_SUB_AGENT_OUTER_URL_KEY,
+          undefined
+        );
         connection.close(1008, "Sub-agent connection rejected");
         return null;
       }
@@ -6468,7 +6533,9 @@ export class Agent<
         uri: childUri.toString(),
         tags,
         state: this._cf_getForwardedSubAgentState(connection),
-        requestHeaders: forwardReq ? [...forwardReq.headers] : undefined
+        requestHeaders: forwardReq
+          ? [...this._cf_headersWithoutOuterUrl(forwardReq.headers)]
+          : undefined
       }
     };
   }
@@ -6774,6 +6841,9 @@ export class Agent<
       method: req.method,
       headers: forwardedHeaders
     };
+    // Drop any client-supplied outer URL: the child re-derives it below (and
+    // gates the value itself, since it is not signed by the child instance).
+    forwardedHeaders.delete(SUB_AGENT_OUTER_URL_HEADER);
     if (req.headers.get("Upgrade")?.toLowerCase() === "websocket") {
       forwardedHeaders.set(SUB_AGENT_OUTER_URL_HEADER, req.url);
     }

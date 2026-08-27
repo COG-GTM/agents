@@ -19,12 +19,8 @@ export type NetworkGateLoopbackProps = {
 };
 
 function looksLikeHostname(hostname: string): boolean {
-  if (
-    !hostname ||
-    hostname.length > 253 ||
-    hostname.includes(":")
-  )
-    return false;
+  if (!hostname || hostname.length > 253) return false;
+  if (hostname.includes(":")) return false;
   return hostname.split(".").every((label) => {
     return (
       label.length > 0 &&

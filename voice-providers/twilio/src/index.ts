@@ -24,7 +24,9 @@
  *
  * export default {
  *   async fetch(request, env) {
- *     // Twilio sends WebSocket connections to your stream URL
+ *     // Twilio sends WebSocket connections to your stream URL.
+ *     // Connections are rejected unless they carry a valid
+ *     // X-Twilio-Signature (verified against TWILIO_AUTH_TOKEN).
  *     if (new URL(request.url).pathname === "/twilio") {
  *       return TwilioAdapter.handleRequest(request, env, "MyAgent");
  *     }
@@ -128,6 +130,69 @@ function int16ToArrayBuffer(samples: Int16Array): ArrayBuffer {
   return buffer;
 }
 
+// --- Request authentication ---
+
+const textEncoder = new TextEncoder();
+
+/**
+ * Constant-time string comparison to avoid timing side channels when
+ * comparing signature values.
+ */
+function timingSafeEqual(a: string, b: string): boolean {
+  const aBytes = textEncoder.encode(a);
+  const bBytes = textEncoder.encode(b);
+  if (aBytes.length !== bBytes.length) return false;
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff === 0;
+}
+
+/**
+ * Verify Twilio's X-Twilio-Signature header for a Media Streams
+ * WebSocket upgrade request.
+ *
+ * Twilio computes the signature as base64(HMAC-SHA1(url, authToken)) over
+ * the stream URL configured in TwiML. Because TwiML uses the wss:// (or
+ * ws://) scheme while the Workers runtime sees the request as https:// (or
+ * http://), both scheme variants of the request URL are checked.
+ */
+export async function verifyTwilioSignature(
+  request: Request,
+  authToken: string
+): Promise<boolean> {
+  const signature = request.headers.get("X-Twilio-Signature");
+  if (!signature) return false;
+
+  const url = request.url;
+  const candidates = new Set<string>([url]);
+  if (url.startsWith("https:")) {
+    candidates.add(url.replace(/^https:/, "wss:"));
+  } else if (url.startsWith("http:")) {
+    candidates.add(url.replace(/^http:/, "ws:"));
+  }
+
+  const key = await crypto.subtle.importKey(
+    "raw",
+    textEncoder.encode(authToken),
+    { name: "HMAC", hash: "SHA-1" },
+    false,
+    ["sign"]
+  );
+
+  for (const candidate of candidates) {
+    const mac = await crypto.subtle.sign(
+      "HMAC",
+      key,
+      textEncoder.encode(candidate)
+    );
+    const expected = btoa(String.fromCharCode(...new Uint8Array(mac)));
+    if (timingSafeEqual(expected, signature)) return true;
+  }
+  return false;
+}
+
 // --- Twilio protocol types ---
 
 interface TwilioStartMessage {
@@ -166,6 +231,18 @@ export interface TwilioAdapterOptions {
    * If not provided, uses the Twilio Call SID (each call gets its own agent instance).
    */
   instanceName?: string;
+  /**
+   * Twilio auth token used to verify the X-Twilio-Signature header on the
+   * incoming WebSocket upgrade request. If not provided, the adapter falls
+   * back to `env.TWILIO_AUTH_TOKEN`.
+   */
+  authToken?: string;
+  /**
+   * Custom request authentication. When provided, this replaces the
+   * built-in X-Twilio-Signature verification. Return `true` to allow the
+   * connection; anything else rejects it with 403.
+   */
+  validateRequest?: (request: Request) => boolean | Promise<boolean>;
 }
 
 /**
@@ -178,6 +255,13 @@ export class TwilioAdapter {
   /**
    * Handle an incoming Twilio Media Streams WebSocket connection.
    * Routes the audio to a VoiceAgent Durable Object.
+   *
+   * The request is authenticated before the WebSocket is accepted: by
+   * default the X-Twilio-Signature header is verified against
+   * `options.authToken` (or `env.TWILIO_AUTH_TOKEN`). Unauthenticated
+   * requests are rejected. Note that this entry point does NOT go through
+   * `routeAgentRequest`, so `onBeforeConnect`/`onBeforeRequest` hooks do
+   * not apply here; use `options.validateRequest` for custom auth.
    *
    * @param request - The incoming WebSocket upgrade request from Twilio
    * @param env - The Worker environment (must contain the agent's DO namespace)
@@ -196,15 +280,40 @@ export class TwilioAdapter {
    * };
    * ```
    */
-  static handleRequest(
+  static async handleRequest(
     request: Request,
     env: Record<string, unknown>,
     agentName: string,
     options?: TwilioAdapterOptions
-  ): Response {
+  ): Promise<Response> {
     const upgradeHeader = request.headers.get("Upgrade");
     if (!upgradeHeader || upgradeHeader.toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket upgrade", { status: 426 });
+    }
+
+    if (options?.validateRequest) {
+      const allowed = await options.validateRequest(request);
+      if (allowed !== true) {
+        return new Response("Forbidden", { status: 403 });
+      }
+    } else {
+      const envToken = env.TWILIO_AUTH_TOKEN;
+      const authToken =
+        options?.authToken ??
+        (typeof envToken === "string" ? envToken : undefined);
+      if (!authToken) {
+        logVoiceError({
+          component: "TwilioAdapter",
+          stage: "configuration",
+          message:
+            "No Twilio auth token configured. Set TWILIO_AUTH_TOKEN (or pass options.authToken / options.validateRequest) — rejecting unauthenticated connection",
+          error: new Error("Missing Twilio auth token")
+        });
+        return new Response("Forbidden", { status: 403 });
+      }
+      if (!(await verifyTwilioSignature(request, authToken))) {
+        return new Response("Forbidden", { status: 403 });
+      }
     }
 
     const { 0: twilioSocket, 1: serverSocket } = new WebSocketPair();
@@ -374,9 +483,22 @@ export class TwilioAdapter {
         }
 
         case "dtmf": {
-          // Forward DTMF tones as non-voice messages
-          if (agentSocket?.readyState === WebSocket.OPEN) {
-            agentSocket.send(JSON.stringify(msg));
+          // Forward DTMF tones as non-voice messages. Only forward the
+          // expected fields — never the raw client message — so a caller
+          // cannot smuggle voice-protocol control fields (e.g. `type`)
+          // into the agent.
+          const dtmfMsg = msg as unknown as {
+            event: "dtmf";
+            dtmf?: { track?: string; digit?: string };
+          };
+          const digit = dtmfMsg.dtmf?.digit;
+          if (
+            typeof digit === "string" &&
+            agentSocket?.readyState === WebSocket.OPEN
+          ) {
+            agentSocket.send(
+              JSON.stringify({ event: "dtmf", dtmf: { digit } })
+            );
           }
           break;
         }

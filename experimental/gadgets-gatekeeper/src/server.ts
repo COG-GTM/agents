@@ -16,6 +16,11 @@ import { Agent, routeAgentRequest, callable } from "agents";
 import { AIChatAgent } from "@cloudflare/ai-chat";
 import { streamText, convertToModelMessages, tool, isStepCount } from "ai";
 import { z } from "zod";
+import {
+  SqlGuardError,
+  assertReadOnlyStatement,
+  assertSingleMutationStatement
+} from "./sql-guard";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types shared between server and client
@@ -83,15 +88,27 @@ export class CustomerDatabase extends Agent<Env> {
     }
   }
 
+  /**
+   * Read path. `sql.exec()` runs every statement in the string it is given, so
+   * the statement is validated here — at the sink — and not only at the tool
+   * boundary: a caller cannot smuggle a write past this method.
+   */
   query(sqlText: string): Record<string, unknown>[] {
-    return [...this.ctx.storage.sql.exec(sqlText).toArray()] as Record<
+    const statement = assertReadOnlyStatement(sqlText);
+    return [...this.ctx.storage.sql.exec(statement).toArray()] as Record<
       string,
       unknown
     >[];
   }
 
+  /**
+   * Write path. Only reachable from an approved queue entry, and restricted to
+   * a single INSERT/UPDATE/DELETE so an approved action cannot carry extra
+   * statements alongside the one that was reviewed.
+   */
   execute(sqlText: string): { success: boolean } {
-    this.ctx.storage.sql.exec(sqlText);
+    const statement = assertSingleMutationStatement(sqlText);
+    this.ctx.storage.sql.exec(statement);
     return { success: true };
   }
 
@@ -274,28 +291,35 @@ can approve or reject it in the action panel. Don't say it's been done — it ha
       tools: {
         queryDatabase: tool({
           description:
-            "Query the customer database with a SELECT statement. " +
+            "Query the customer database with a single SELECT statement. " +
             "Reads are always allowed and auto-logged.",
           inputSchema: z.object({
-            sql: z.string().describe("A SELECT query"),
+            sql: z.string().describe("A single SELECT query"),
             description: z.string().describe("What this query looks for")
           }),
           execute: async ({ sql, description }) => {
-            const trimmed = sql.trim().toUpperCase();
-            if (!trimmed.startsWith("SELECT")) {
+            let statement: string;
+            try {
+              statement = assertReadOnlyStatement(sql);
+            } catch (err) {
+              if (!(err instanceof SqlGuardError)) throw err;
               return {
-                error: "Only SELECT allowed. Use mutateDatabase for writes."
+                error: `${err.message} Use mutateDatabase for writes.`
               };
             }
             await agent._logObservation(
               `Query: ${description}`,
               description,
-              sql
+              statement
             );
             try {
               const db = await agent._getDb();
-              const results = await db.query(sql);
-              return { sql, rowCount: results.length, rows: results };
+              const results = await db.query(statement);
+              return {
+                sql: statement,
+                rowCount: results.length,
+                rows: results
+              };
             } catch (err) {
               return { error: `SQL error: ${err}` };
             }
@@ -304,27 +328,35 @@ can approve or reject it in the action panel. Don't say it's been done — it ha
 
         mutateDatabase: tool({
           description:
-            "Propose a change (INSERT, UPDATE, DELETE). " +
+            "Propose a change as a single INSERT, UPDATE or DELETE statement. " +
             "Queued for human approval — will NOT execute immediately.",
           inputSchema: z.object({
             title: z.string().describe("Short title for the action"),
             description: z.string().describe("What this change does"),
-            sql: z.string().describe("The SQL mutation"),
+            sql: z.string().describe("The SQL mutation — a single statement"),
             revertSql: z
               .string()
               .nullable()
               .describe("SQL to undo this action, or null if not revertable")
           }),
           execute: async ({ title, description, sql, revertSql }) => {
-            const trimmed = sql.trim().toUpperCase();
-            if (trimmed.startsWith("SELECT")) {
-              return { error: "Use queryDatabase for SELECTs." };
+            let statement: string;
+            let revertStatement: string | null;
+            try {
+              statement = assertSingleMutationStatement(sql);
+              revertStatement =
+                revertSql === null
+                  ? null
+                  : assertSingleMutationStatement(revertSql);
+            } catch (err) {
+              if (!(err instanceof SqlGuardError)) throw err;
+              return { error: err.message };
             }
             const actionId = await agent._submitAction(
               title,
               description,
-              sql,
-              revertSql
+              statement,
+              revertStatement
             );
             return {
               actionId,

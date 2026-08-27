@@ -33,8 +33,10 @@ import type {
   ExtensionManifest,
   ExtensionPermissions,
   ExtensionInfo,
-  ExtensionToolDescriptor
+  ExtensionToolDescriptor,
+  ExtensionPermissionPolicy
 } from "./types";
+import { isHostAllowed, normalizeAllowedHosts } from "./network-gate";
 
 /**
  * Sanitize a name for use as a tool name prefix.
@@ -69,6 +71,7 @@ interface LoadedExtension {
 interface PersistedExtension {
   manifest: ExtensionManifest;
   source: string;
+  trusted: boolean;
 }
 
 const STORAGE_PREFIX = "ext:";
@@ -102,6 +105,19 @@ export interface ExtensionManagerOptions {
     permissions: ExtensionPermissions,
     ownContextLabels: string[]
   ) => Fetcher;
+  /**
+   * Factory that creates a filtering loopback Fetcher for an extension's
+   * normalized, declared network hosts.
+   *
+   * Typically wired up using NetworkGateLoopback via `ctx.exports`:
+   * ```typescript
+   * createNetworkBinding: (allowedHosts) =>
+   *   ctx.exports.NetworkGateLoopback({ props: { allowedHosts } })
+   * ```
+   */
+  createNetworkBinding?: (allowedHosts: string[]) => Fetcher;
+  /** Operator policy applied to untrusted, model-loaded extensions. */
+  policy?: ExtensionPermissionPolicy;
 }
 
 export class ExtensionManager {
@@ -113,6 +129,8 @@ export class ExtensionManager {
         ownContextLabels: string[]
       ) => Fetcher)
     | null;
+  #createNetworkBinding: ((allowedHosts: string[]) => Fetcher) | null;
+  #policy: ExtensionPermissionPolicy;
   #extensions = new Map<string, LoadedExtension>();
   #restored = false;
   #onUnload:
@@ -123,6 +141,8 @@ export class ExtensionManager {
     this.#loader = options.loader;
     this.#storage = options.storage ?? null;
     this.#createHostBinding = options.createHostBinding ?? null;
+    this.#createNetworkBinding = options.createNetworkBinding ?? null;
+    this.#policy = options.policy ?? {};
   }
 
   /**
@@ -150,13 +170,25 @@ export class ExtensionManager {
 
     for (const persisted of entries.values()) {
       if (this.#extensions.has(persisted.manifest.name)) continue;
-      await this.#loadInternal(persisted.manifest, persisted.source);
+      try {
+        await this.#loadInternal(
+          persisted.manifest,
+          persisted.source,
+          persisted.trusted ?? false
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(
+          `Failed to restore extension "${persisted.manifest.name}": ${message}. Its tools are unavailable this session.`
+        );
+      }
     }
   }
 
   async load(
     manifest: ExtensionManifest,
-    source: string
+    source: string,
+    options?: { trusted?: boolean }
   ): Promise<ExtensionInfo> {
     if (this.#extensions.has(manifest.name)) {
       throw new Error(
@@ -164,13 +196,14 @@ export class ExtensionManager {
       );
     }
 
-    const info = await this.#loadInternal(manifest, source);
+    const trusted = options?.trusted ?? false;
+    const info = await this.#loadInternal(manifest, source, trusted);
 
     // Persist to storage so it survives hibernation
     if (this.#storage) {
       await this.#storage.put<PersistedExtension>(
         `${STORAGE_PREFIX}${manifest.name}`,
-        { manifest, source }
+        { manifest, source, trusted }
       );
     }
 
@@ -179,10 +212,27 @@ export class ExtensionManager {
 
   async #loadInternal(
     manifest: ExtensionManifest,
-    source: string
+    source: string,
+    trusted: boolean
   ): Promise<ExtensionInfo> {
     const workerModule = wrapExtensionSource(source);
     const permissions = manifest.permissions ?? {};
+    this.#applyPolicy(manifest, permissions, trusted);
+    const allowedHosts = normalizeAllowedHosts(permissions.network);
+    let globalOutbound: Fetcher | null = null;
+    if (permissions.network?.length && allowedHosts.length === 0) {
+      throw new Error(
+        `Extension "${manifest.name}" declares only invalid network hosts`
+      );
+    }
+    if (allowedHosts.length > 0) {
+      if (!this.#createNetworkBinding) {
+        throw new Error(
+          `Extension "${manifest.name}" declares network hosts but no network gate is configured; re-export NetworkGateLoopback from the worker entry point. Refusing to grant unrestricted egress.`
+        );
+      }
+      globalOutbound = this.#createNetworkBinding(allowedHosts);
+    }
 
     // Build env bindings for the dynamic worker. Inject a loopback
     // Fetcher as env.host when the extension declares ANY permission
@@ -210,7 +260,7 @@ export class ExtensionManager {
         compatibilityFlags: ["nodejs_compat"],
         mainModule: "extension.js",
         modules: { "extension.js": workerModule },
-        globalOutbound: permissions.network?.length ? undefined : null,
+        globalOutbound,
         ...(Object.keys(workerEnv).length > 0 ? { env: workerEnv } : {})
       })
     );
@@ -240,6 +290,35 @@ export class ExtensionManager {
     });
 
     return toExtensionInfo(manifest, tools);
+  }
+
+  #applyPolicy(
+    manifest: ExtensionManifest,
+    permissions: ExtensionPermissions,
+    trusted: boolean
+  ): void {
+    if (trusted) return;
+
+    const policyHosts = normalizeAllowedHosts(this.#policy.network);
+    for (const host of normalizeAllowedHosts(permissions.network)) {
+      const allowed = host.startsWith("*.")
+        ? policyHosts.includes(host)
+        : isHostAllowed(host, policyHosts);
+      if (!allowed) {
+        throw new Error(
+          `Extension "${manifest.name}" requested network host "${host}", but the operator must allow it via the extension permission policy`
+        );
+      }
+    }
+
+    const levels = { none: 0, read: 1, "read-write": 2 } as const;
+    const requestedWorkspace = permissions.workspace ?? "none";
+    const maxWorkspace = this.#policy.maxWorkspace ?? "read-write";
+    if (levels[requestedWorkspace] > levels[maxWorkspace]) {
+      throw new Error(
+        `Extension "${manifest.name}" requests workspace level "${requestedWorkspace}", which exceeds the operator extension permission policy maximum of "${maxWorkspace}"`
+      );
+    }
   }
 
   /**

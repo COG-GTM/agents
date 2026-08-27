@@ -331,7 +331,7 @@ Script execution requires a Worker Loader binding:
 | `@cloudflare/think/tools/fetch`         | `createFetchTools()` — opt-in allowlisted HTTP reads          |
 | `@cloudflare/think/tools/execute`       | `createExecuteTool()` — sandboxed code execution via codemode |
 | `@cloudflare/think/tools/extensions`    | `createExtensionTools()` — LLM-driven extension loading       |
-| `@cloudflare/think/extensions`          | `ExtensionManager`, `HostBridgeLoopback` — extension runtime  |
+| `@cloudflare/think/extensions`          | `ExtensionManager`, `HostBridgeLoopback`, `NetworkGateLoopback` — extension runtime  |
 
 ## Think
 
@@ -351,6 +351,7 @@ Script execution requires a Worker Loader binding:
 | `getSkills()`              | `[]`                               | First-class Agent Skills sources                                                                                                                                                                                             |
 | `getSkillScriptRunner()`   | `null`                             | Optional runner for `run_skill_script`                                                                                                                                                                                       |
 | `getExtensions()`          | `[]`                               | Sandboxed extension declarations (load order)                                                                                                                                                                                |
+| `getExtensionPolicy()`    | `{}`                              | Operator cap on permissions model-loaded extensions can self-declare                                                                                                                                                         |
 | `extensionLoader`          | `undefined`                        | `WorkerLoader` binding — enables extensions                                                                                                                                                                                  |
 | `workspaceBash`            | `true`                             | Include the default workspace `bash` tool                                                                                                                                                                                    |
 | `fetchTools`               | `false`                            | Opt-in allowlisted HTTP read tools (`fetch_url` + per-binding `fetch_<name>`). Set to a config object; see [Fetch tool](#fetch-tool)                                                                                         |

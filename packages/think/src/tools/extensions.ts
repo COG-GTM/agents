@@ -75,7 +75,7 @@ export function createExtensionTools(options: ExtensionToolsOptions): ToolSet {
           .array(z.string())
           .optional()
           .describe(
-            "Network hosts the extension needs access to (default: none)"
+            "Network hosts the extension needs access to. Hosts are enforced at runtime, so only these hosts are reachable. Requests are denied unless the host is permitted by the agent's extension permission policy (default: none)"
           )
       }),
       execute: async ({

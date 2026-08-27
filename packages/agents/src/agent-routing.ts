@@ -1,4 +1,8 @@
 import type { Agent } from "./index";
+import {
+  LIFECYCLE_PROPS_HEADER,
+  stripInternalLifecycleHeaders
+} from "./lifecycle/internal-headers";
 import { camelCaseToKebabCase } from "./utils";
 
 const namespaceMapCache = new WeakMap<
@@ -229,6 +233,17 @@ function mutableRequest(request: Request): Request {
   return new Request(request);
 }
 
+/**
+ * Clone a request into a mutable one and drop the internal lifecycle
+ * control headers. Inbound requests are attacker-controlled, so a client
+ * must never be able to supply server-trusted lifecycle props.
+ */
+function untrustedRequest(request: Request): Request {
+  const next = mutableRequest(request);
+  stripInternalLifecycleHeaders(next.headers);
+  return next;
+}
+
 function cloneRequestForFetch(request: Request): Request {
   // SAFETY: Workers Types v5 preserves an unconstrained `cf` generic from
   // clone(). Cloning does not change the runtime Request representation.
@@ -344,7 +359,7 @@ export async function routeAgentRequest<Env>(
     : boundNamespace;
   const id = namespace.idFromName(name);
   const getOptions = durableObjectGetOptions(options);
-  request = mutableRequest(request);
+  request = untrustedRequest(request);
 
   // SAFETY: binding names come directly from Object.entries(env), so they are
   // string keys of Env.
@@ -354,14 +369,14 @@ export async function routeAgentRequest<Env>(
   if (isWebSocket) {
     const requestOrResponse = await options?.onBeforeConnect?.(request, route);
     if (requestOrResponse instanceof Request) {
-      request = mutableRequest(requestOrResponse);
+      request = untrustedRequest(requestOrResponse);
     } else if (requestOrResponse instanceof Response) {
       return requestOrResponse;
     }
   } else {
     const requestOrResponse = await options?.onBeforeRequest?.(request, route);
     if (requestOrResponse instanceof Request) {
-      request = mutableRequest(requestOrResponse);
+      request = untrustedRequest(requestOrResponse);
     } else if (requestOrResponse instanceof Response) {
       return withCorsHeaders(requestOrResponse);
     }
@@ -369,7 +384,7 @@ export async function routeAgentRequest<Env>(
 
   if (options?.props !== undefined) {
     request.headers.set(
-      "x-agents-lifecycle-props",
+      LIFECYCLE_PROPS_HEADER,
       encodeLifecycleProps(options.props)
     );
   }

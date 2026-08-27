@@ -32,6 +32,55 @@ describe("Lifecycle runtime handlers", () => {
     });
   });
 
+  it("ignores a client-supplied internal props header", async () => {
+    const name = crypto.randomUUID();
+    const response = await routeAgentRequest(
+      new Request(`https://example.com/agents/plain-lifecycle-object/${name}`, {
+        headers: {
+          "x-agents-lifecycle-props": JSON.stringify({ label: "forged" })
+        }
+      }),
+      env
+    );
+
+    expect(response).not.toBeNull();
+    expect(await (response as Response).json()).toEqual({
+      name,
+      hasInternalPropsHeader: false,
+      events: [
+        "capability:start:none",
+        "host:start:none",
+        "capability:request",
+        "host:request"
+      ]
+    });
+  });
+
+  it("overrides a client-supplied internal props header with routed props", async () => {
+    const name = crypto.randomUUID();
+    const response = await routeAgentRequest(
+      new Request(`https://example.com/agents/plain-lifecycle-object/${name}`, {
+        headers: {
+          "x-agents-lifecycle-props": JSON.stringify({ label: "forged" })
+        }
+      }),
+      env,
+      { props: { label: "routed" } }
+    );
+
+    expect(response).not.toBeNull();
+    expect(await (response as Response).json()).toEqual({
+      name,
+      hasInternalPropsHeader: false,
+      events: [
+        "capability:start:routed",
+        "host:start:routed",
+        "capability:request",
+        "host:request"
+      ]
+    });
+  });
+
   it("rejects installing runtime handlers twice", async () => {
     const stub = env.PlainLifecycleObject.getByName(crypto.randomUUID());
 

@@ -283,6 +283,7 @@ import { createFetchTools } from "./tools/fetch";
 import type { CreateFetchToolsOptions, FetchToolEvent } from "./tools/fetch";
 import { truncatePausedExecutionOutput } from "./tools/execute";
 import { ExtensionManager, sanitizeName } from "./extensions/manager";
+import type { ExtensionPermissionPolicy } from "./extensions/types";
 import { ThinkMessengerRuntime } from "./messengers/chat-sdk";
 import type {
   DeliveryKind,
@@ -4867,6 +4868,14 @@ export class Think<
     return [];
   }
 
+  /**
+   * Return the operator-controlled cap on permissions that model-loaded
+   * extensions can self-declare through `load_extension`.
+   */
+  getExtensionPolicy(): ExtensionPermissionPolicy {
+    return {};
+  }
+
   // ── Lifecycle hooks ───────────────────────────────────────────
 
   /**
@@ -5259,6 +5268,8 @@ export class Think<
       .exports as Record<string, unknown> | undefined;
     const hasBridge =
       ctxExports && typeof ctxExports.HostBridgeLoopback === "function";
+    const hasNetworkGate =
+      ctxExports && typeof ctxExports.NetworkGateLoopback === "function";
 
     this.extensionManager = new ExtensionManager({
       loader: this.extensionLoader!,
@@ -5282,13 +5293,26 @@ export class Think<
                 }
               })
           }
-        : {})
+        : {}),
+      ...(hasNetworkGate
+        ? {
+            createNetworkBinding: (allowedHosts: string[]) =>
+              (
+                ctxExports.NetworkGateLoopback as (opts: {
+                  props: Record<string, unknown>;
+                }) => Fetcher
+              )({ props: { allowedHosts } })
+          }
+        : {}),
+      policy: this.getExtensionPolicy()
     });
 
     // 4. Load static extensions from getExtensions()
     const configs = this.getExtensions();
     for (const config of configs) {
-      await this.extensionManager.load(config.manifest, config.source);
+      await this.extensionManager.load(config.manifest, config.source, {
+        trusted: true
+      });
     }
 
     // 5. Restore dynamic extensions from DO storage

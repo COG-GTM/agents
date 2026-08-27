@@ -522,7 +522,11 @@ Extension Workers loaded via `WorkerLoader` can only receive `Fetcher`/`ServiceS
 
 **No message reconciliation.** Think uses `INSERT OR IGNORE` for incoming messages — it does not handle the client sending edited or truncated message lists. Regeneration (re-running from an earlier point) is not supported.
 
-**Extension sandbox is all-or-nothing on network.** The `permissions.network` field declares allowed hosts, but actual enforcement is binary: either no network or full network. Per-host filtering is not yet implemented at the runtime level.
+**Extension network access is allowlisted.** The `permissions.network` field is
+enforced by a `NetworkGateLoopback` that only permits matching `http` and
+`https` hosts; an empty allowlist denies all network access. Operators should
+re-export `HostBridgeLoopback` and `NetworkGateLoopback` from their worker entry
+point and can cap model-loaded permissions with `getExtensionPolicy()`.
 
 ## Testing
 

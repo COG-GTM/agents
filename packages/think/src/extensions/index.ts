@@ -3,6 +3,12 @@ export type { ExtensionManagerOptions } from "./manager";
 export { HostBridgeLoopback } from "./host-bridge";
 export type { HostBridgeLoopbackProps } from "./host-bridge";
 export {
+  NetworkGateLoopback,
+  isHostAllowed,
+  normalizeAllowedHosts
+} from "./network-gate";
+export type { NetworkGateLoopbackProps } from "./network-gate";
+export {
   createBridgeProvider,
   ExtensionContextBridge,
   ExtensionWritableBridge,
@@ -12,5 +18,6 @@ export type {
   ExtensionManifest,
   ExtensionPermissions,
   ExtensionToolDescriptor,
-  ExtensionInfo
+  ExtensionInfo,
+  ExtensionPermissionPolicy
 } from "./types";

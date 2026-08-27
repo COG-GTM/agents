@@ -7,6 +7,11 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { env } from "cloudflare:workers";
 import { ExtensionManager, sanitizeName } from "../extensions/manager";
+import {
+  isHostAllowed,
+  normalizeAllowedHost,
+  normalizeAllowedHosts
+} from "../extensions/network-gate";
 import type { ExtensionManifest } from "../extensions/types";
 
 // Simple extension source: a greet tool that returns a greeting
@@ -83,6 +88,24 @@ const ERROR_EXTENSION_SOURCE = `{
   }
 }`;
 
+function makeFakeLoader(
+  capture?: (config: Record<string, unknown>) => void
+): WorkerLoader {
+  return {
+    get: (_name: string, factory: () => Record<string, unknown>) => {
+      capture?.(factory());
+      return {
+        getEntrypoint: () => ({
+          describe: async () => "[]",
+          manifest: async () => JSON.stringify({}),
+          execute: async () => JSON.stringify({}),
+          hook: async () => JSON.stringify({})
+        })
+      };
+    }
+  } as unknown as WorkerLoader;
+}
+
 function makeManifest(
   overrides?: Partial<ExtensionManifest>
 ): ExtensionManifest {
@@ -99,6 +122,52 @@ describe("ExtensionManager", () => {
 
   beforeEach(() => {
     manager = new ExtensionManager({ loader: env.LOADER });
+  });
+
+  describe("network host matching", () => {
+    it("normalizes schemes, ports, paths, userinfo, and trailing dots", () => {
+      expect(
+        normalizeAllowedHost(" HTTPS://User:pass@Example.COM:443/path ")
+      ).toBe("example.com");
+      expect(normalizeAllowedHost("https://*.Example.com/path")).toBe(
+        "*.example.com"
+      );
+      expect(normalizeAllowedHosts(["example.com", "EXAMPLE.COM."])).toEqual([
+        "example.com"
+      ]);
+    });
+
+    it("rejects invalid host entries", () => {
+      expect(normalizeAllowedHost("")).toBeNull();
+      expect(normalizeAllowedHost("example .com")).toBeNull();
+      expect(normalizeAllowedHost("example*.com")).toBeNull();
+      expect(normalizeAllowedHost("foo.*.example.com")).toBeNull();
+      expect(normalizeAllowedHost("https://")).toBeNull();
+    });
+
+    it("matches exact hosts and strict wildcard subdomains only", () => {
+      expect(isHostAllowed("example.com", ["example.com"])).toBe(true);
+      expect(isHostAllowed("evilexample.com", ["example.com"])).toBe(false);
+      expect(
+        isHostAllowed("example.com.attacker.net", ["example.com"])
+      ).toBe(false);
+      expect(isHostAllowed("example.com", ["*.example.com"])).toBe(false);
+      expect(isHostAllowed("a.example.com", ["*.example.com"])).toBe(true);
+      expect(isHostAllowed("a.b.example.com", ["*.example.com"])).toBe(true);
+      expect(isHostAllowed("a.example.com", [])).toBe(false);
+    });
+
+    it("rejects a manifest containing only invalid network hosts", async () => {
+      await expect(
+        manager.load(
+          makeManifest({
+            name: "invalid-network",
+            permissions: { network: ["not a host", "foo.*.example.com"] }
+          }),
+          GREET_EXTENSION_SOURCE
+        )
+      ).rejects.toThrow("only invalid network hosts");
+    });
   });
 
   describe("load and discover", () => {
@@ -271,6 +340,87 @@ describe("ExtensionManager", () => {
   });
 
   describe("network isolation", () => {
+    it("should reject declared network hosts without a gate", async () => {
+      const noGateManager = new ExtensionManager({
+        loader: env.LOADER,
+        policy: { network: ["example.com"] }
+      });
+      await expect(
+        noGateManager.load(
+          makeManifest({
+            name: "ungated",
+            permissions: { network: ["example.com"] }
+          }),
+          GREET_EXTENSION_SOURCE
+        )
+      ).rejects.toThrow("Refusing to grant unrestricted egress");
+    });
+
+    it("should configure a network gate with normalized hosts", async () => {
+      let loaderConfig: Record<string, unknown> | undefined;
+      const binding = { fetch: () => Promise.resolve(new Response("ok")) };
+      const gateHosts: string[][] = [];
+      const gatedManager = new ExtensionManager({
+        loader: makeFakeLoader((config) => {
+          loaderConfig = config;
+        }),
+        createNetworkBinding: (hosts) => {
+          gateHosts.push(hosts);
+          return binding as unknown as Fetcher;
+        },
+        policy: { network: ["example.com"] }
+      });
+
+      await gatedManager.load(
+        makeManifest({
+          name: "gated",
+          permissions: { network: ["HTTPS://Example.com:443/path"] }
+        }),
+        GREET_EXTENSION_SOURCE
+      );
+
+      expect(gateHosts).toEqual([["example.com"]]);
+      expect(loaderConfig?.globalOutbound).toBe(binding);
+    });
+
+    it("should apply the network policy to untrusted loads but not trusted loads", async () => {
+      const gatedManager = new ExtensionManager({
+        loader: makeFakeLoader(),
+        createNetworkBinding: () => ({}) as Fetcher,
+        policy: { network: ["allowed.example.com"] }
+      });
+      const manifest = makeManifest({
+        name: "policy",
+        permissions: { network: ["blocked.example.com"] }
+      });
+
+      await expect(
+        gatedManager.load(manifest, GREET_EXTENSION_SOURCE)
+      ).rejects.toThrow(
+        'requested network host "blocked.example.com"'
+      );
+      await expect(
+        gatedManager.load(manifest, GREET_EXTENSION_SOURCE, { trusted: true })
+      ).resolves.toBeDefined();
+    });
+
+    it("should cap untrusted workspace permissions", async () => {
+      const policyManager = new ExtensionManager({
+        loader: makeFakeLoader(),
+        policy: { maxWorkspace: "read" }
+      });
+
+      await expect(
+        policyManager.load(
+          makeManifest({
+            name: "workspace-cap",
+            permissions: { workspace: "read-write" }
+          }),
+          GREET_EXTENSION_SOURCE
+        )
+      ).rejects.toThrow('exceeds the operator extension permission policy');
+    });
+
     it("should block network by default (no network permission)", async () => {
       const source = `{
         tools: {

@@ -54,13 +54,11 @@ export interface ExtensionManifest {
 
 export interface ExtensionPermissions {
   /**
-   * Allowed network hosts. If empty or undefined, the extension has
-   * no outbound network access (globalOutbound: null).
-   * If set, the extension inherits the parent Worker's network.
-   *
-   * Note: per-host filtering is not yet enforced at the runtime level.
-   * This field serves as a declaration of intent; actual enforcement
-   * is all-or-nothing via globalOutbound.
+   * Enforced network host allowlist. The extension Worker's globalOutbound
+   * binding is a filtering loopback that only permits http(s) requests to
+   * matching hosts. Empty or undefined means no network access. Use `*.example.com`
+   * to allow strict subdomains such as `api.example.com`, but not the apex
+   * `example.com`.
    */
   network?: string[];
 
@@ -98,6 +96,14 @@ export interface ExtensionPermissions {
     sendMessage?: boolean;
     metadata?: boolean;
   };
+}
+
+export interface ExtensionPermissionPolicy {
+  /** Hosts that untrusted (model-loaded) extensions may request, using the same
+   * matching rules as the runtime gate. Default: [] — no network. */
+  network?: string[];
+  /** Maximum workspace level an untrusted extension may request. Default: "read-write". */
+  maxWorkspace?: "none" | "read" | "read-write";
 }
 
 /**

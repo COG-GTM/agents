@@ -458,6 +458,13 @@ export class MyAgent extends Think<Env> {
 
 When `extensionLoader` is set, Think automatically creates an `ExtensionManager` and loads extensions from `getExtensions()`.
 
+Re-export the loopbacks from the worker entry point so extensions can receive
+workspace and filtered network bindings:
+
+```typescript
+export { HostBridgeLoopback, NetworkGateLoopback } from "@cloudflare/think/extensions";
+```
+
 ### Static Extensions
 
 Define extensions that load at startup:
@@ -476,7 +483,7 @@ export class MyAgent extends Think<Env> {
         manifest: {
           name: "math",
           version: "1.0.0",
-          permissions: { network: false }
+          permissions: { network: [] }
         },
         source: `({
           tools: {
@@ -497,6 +504,24 @@ export class MyAgent extends Think<Env> {
 ```
 
 Extension tools are namespaced — `math` extension with `add` tool becomes `math_add` in the model's tool set.
+
+Network permissions are enforced at runtime. An extension can only make
+http(s) requests to hosts in its manifest, using `*.example.com` for strict
+subdomains without allowing the apex. Model-loaded extensions must also be
+within the operator policy returned by `getExtensionPolicy()`:
+
+```typescript
+getExtensionPolicy() {
+  return {
+    network: ["api.example.com", "*.trusted.example"],
+    maxWorkspace: "read"
+  };
+}
+```
+
+The default policy allows no model-declared network hosts and caps workspace
+access at `read-write`. Static extensions are trusted for policy purposes but
+remain subject to the runtime network gate.
 
 ### LLM-Driven Extensions
 
@@ -538,7 +563,7 @@ getExtensions() {
     manifest: {
       name: "notes",
       version: "1.0.0",
-      permissions: { network: false },
+      permissions: { network: [] },
       context: [
         { label: "scratchpad", description: "Extension scratch space", maxTokens: 500 }
       ]

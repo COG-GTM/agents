@@ -382,40 +382,42 @@ describe("fetch — workspace spill", () => {
     }
   });
 
-  it.each([
-    { response: "workspace" as const, spillToWorkspace: false },
-    { response: undefined, spillToWorkspace: true }
-  ])(
-    "keeps image content-type paths contained in /fetched (%s)",
-    async ({ response, spillToWorkspace }) => {
-      const { ws, files, bytes } = makeWorkspace();
-      const res = await runTool(
-        docsTools({ workspace: ws, spillToWorkspace }),
-        "fetch_docs",
-        {
-          path: "/v1/docs/image-traversal",
-          ...(response ? { response } : {})
-        }
-      );
-      expect(res).toMatchObject({ ok: true, response: "workspace" });
-      if (res.ok) {
-        expect(res.path).toMatch(/^\/fetched\/[^/]+$/);
-        expect([...files.keys(), ...bytes.keys()].every((path) =>
-          path.startsWith("/fetched/")
-        )).toBe(true);
-      }
+  it("contains traversal in image content types in workspace mode", async () => {
+    const { ws, files, bytes } = makeWorkspace();
+    const res = await runTool(docsTools({ workspace: ws }), "fetch_docs", {
+      path: "/v1/docs/image-traversal",
+      response: "workspace"
+    });
+    expect(res).toMatchObject({ ok: true, response: "workspace" });
+    if (res.ok && res.path) {
+      expect(res.path).toMatch(/^\/fetched\/[^/]+\.img$/);
     }
-  );
+    const written = [...files.keys(), ...bytes.keys()];
+    expect(written.length).toBe(1);
+    expect(written.every((key) => /^\/fetched\/[^/]+$/.test(key))).toBe(true);
+  });
+
+  it("contains traversal in image content types when auto-spilling", async () => {
+    const { ws, files, bytes } = makeWorkspace();
+    const res = await runTool(
+      docsTools({ workspace: ws, spillToWorkspace: true }),
+      "fetch_docs",
+      { path: "/v1/docs/image-traversal" }
+    );
+    expect(res).toMatchObject({ ok: true, response: "workspace" });
+    const written = [...files.keys(), ...bytes.keys()];
+    expect(written.length).toBe(1);
+    expect(written.every((key) => /^\/fetched\/[^/]+$/.test(key))).toBe(true);
+  });
 
   it("uses the png extension for known image content types", async () => {
     const { ws, bytes } = makeWorkspace();
-    const res = await runTool(
-      docsTools({ workspace: ws }),
-      "fetch_docs",
-      { path: "/v1/docs/image-png", response: "workspace" }
-    );
+    const res = await runTool(docsTools({ workspace: ws }), "fetch_docs", {
+      path: "/v1/docs/image-png",
+      response: "workspace"
+    });
     expect(res).toMatchObject({ ok: true, response: "workspace" });
-    if (res.ok) {
+    if (res.ok && res.path) {
       expect(res.path).toMatch(/^\/fetched\/[^/]+\.png$/);
       expect(bytes.has(res.path)).toBe(true);
     }
@@ -423,13 +425,12 @@ describe("fetch — workspace spill", () => {
 
   it("uses img for unknown image content types", async () => {
     const { ws, bytes } = makeWorkspace();
-    const res = await runTool(
-      docsTools({ workspace: ws }),
-      "fetch_docs",
-      { path: "/v1/docs/image-weird", response: "workspace" }
-    );
+    const res = await runTool(docsTools({ workspace: ws }), "fetch_docs", {
+      path: "/v1/docs/image-weird",
+      response: "workspace"
+    });
     expect(res).toMatchObject({ ok: true, response: "workspace" });
-    if (res.ok) {
+    if (res.ok && res.path) {
       expect(res.path).toMatch(/^\/fetched\/[^/]+\.img$/);
       expect(bytes.has(res.path)).toBe(true);
     }

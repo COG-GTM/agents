@@ -17,6 +17,7 @@
  * @experimental The API surface may change before stabilizing.
  */
 
+import { stripInternalLifecycleHeaders } from "./lifecycle/internal-headers";
 import { camelCaseToKebabCase, isInternalJsStubProp } from "./utils";
 import type { Agent, SubAgentClass, SubAgentStub } from "./index";
 
@@ -420,9 +421,13 @@ export async function routeSubAgentRequest(
     options?.fromPath !== undefined
       ? rewritePathname(req.url, options.fromPath)
       : req.url;
+  // The inbound request is attacker-controlled, so internal lifecycle
+  // control headers must not survive the hop into the parent Agent.
+  const forwardHeaders = new Headers(req.headers);
+  stripInternalLifecycleHeaders(forwardHeaders);
   const forwardInit: RequestInit = {
     method: req.method,
-    headers: new Headers(req.headers)
+    headers: forwardHeaders
   };
   // Stream the body through rather than buffering it — see #2015. This
   // helper runs in the caller's isolate, but the same request then hits

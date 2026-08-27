@@ -28,6 +28,7 @@ import {
   type LifecycleObject
 } from "./current-agent";
 import { isBenignTeardownError } from "./transport-errors";
+import { LIFECYCLE_PROPS_HEADER } from "./internal-headers";
 
 import type {
   Connection,
@@ -48,6 +49,9 @@ export * from "./types";
 export type WSMessage = ArrayBuffer | ArrayBufferView | string;
 
 const LEGACY_NAME_STORAGE_KEY = "__ps_name";
+
+/** Upper bound on the encoded internal lifecycle props header. */
+const MAX_ENCODED_PROPS_LENGTH = 16 * 1024;
 
 /**
  * Reserved WebSocket close codes the runtime synthesizes when there
@@ -138,18 +142,42 @@ function selectAlarm(
  * backwards compatibility with stubs/requests created by older versions,
  * raw JSON. Base64 never starts with `{` or `[`, so a leading brace/bracket
  * unambiguously identifies the legacy raw-JSON form.
+ *
+ * The decoded value is bounded and shape-checked: props are a plain record
+ * of startup properties, so anything else is rejected instead of being
+ * installed as the lifecycle context.
  */
-function decodeProps(header: string): unknown {
+function decodeProps(header: string): Record<string, unknown> {
+  if (header.length > MAX_ENCODED_PROPS_LENGTH) {
+    throw new Error(
+      `${LIFECYCLE_PROPS_HEADER} exceeds the ${MAX_ENCODED_PROPS_LENGTH} character limit`
+    );
+  }
+
+  let decoded: unknown;
   const trimmed = header.trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    return JSON.parse(trimmed);
+    decoded = JSON.parse(trimmed);
+  } else {
+    const binary = atob(header);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    decoded = JSON.parse(new TextDecoder().decode(bytes));
   }
-  const binary = atob(header);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+
+  if (
+    decoded === null ||
+    typeof decoded !== "object" ||
+    Array.isArray(decoded)
+  ) {
+    throw new Error(
+      `${LIFECYCLE_PROPS_HEADER} must decode to a JSON object of startup properties`
+    );
   }
-  return JSON.parse(new TextDecoder().decode(bytes));
+  // SAFETY: verified above to be a non-null, non-array JSON object.
+  return decoded as Record<string, unknown>;
 }
 
 /** Internal envelope transported between routed Lifecycle instances. */
@@ -498,11 +526,13 @@ export class Lifecycle<
    */
   async fetch(request: Request): Promise<Response> {
     try {
-      const encodedProps = request.headers.get("x-agents-lifecycle-props");
+      const encodedProps = request.headers.get(LIFECYCLE_PROPS_HEADER);
       if (encodedProps) {
-        this.#props = decodeProps(encodedProps) as Props;
         request = mutableRequest(request);
-        request.headers.delete("x-agents-lifecycle-props");
+        request.headers.delete(LIFECYCLE_PROPS_HEADER);
+        // SAFETY: decodeProps validates the decoded value is a plain record;
+        // Props is the host's declared shape for that record.
+        this.#props = decodeProps(encodedProps) as Props;
       }
 
       await this.#ensureInitialized();

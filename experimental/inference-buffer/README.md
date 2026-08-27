@@ -29,6 +29,18 @@ Decouple the provider connection from the agent's lifetime by putting a buffer i
 
 The buffer Worker is a **separate deployment** — it is not evicted when the agent's code is deployed. The provider connection lives in the buffer's execution context, so it survives the agent's eviction.
 
+## Security
+
+Every request except `/` and `/health` requires the shared secret in the
+`X-Buffer-Auth` header. The worker refuses traffic with `503` when
+`BUFFER_AUTH_TOKEN` is unset. Provider URLs must use `https`, contain no IP
+literals, and target a host in the `PROVIDER_ALLOWED_HOSTS` comma-separated
+allowlist; rejected URLs return `403`. Only an allowlist of provider request
+headers is forwarded upstream.
+
+The deployment sets `workers_dev: false`, so prefer a service binding from the
+agent Worker rather than exposing the buffer publicly.
+
 ## How This Maps to AI Gateway
 
 This prototype is a proof-of-concept for what AI Gateway could do natively. The mapping:
@@ -146,6 +158,7 @@ Forward a request to an inference provider and buffer the response.
 
 ```
 POST /proxy?id=fiber-abc123
+X-Buffer-Auth: <token>
 X-Provider-URL: https://api.openai.com/v1/chat/completions
 Authorization: Bearer sk-...
 Content-Type: application/json
@@ -157,6 +170,7 @@ Content-Type: application/json
 
 ```
 POST /proxy?id=fiber-abc123
+X-Buffer-Auth: <token>
 X-Provider-Type: workers-ai
 X-AI-Model: @cf/moonshotai/kimi-k2.7-code
 Content-Type: application/json
@@ -226,6 +240,7 @@ When Gateway catches up, they swap the binding for a Gateway config — zero cod
 
 ```bash
 cd experimental/inference-buffer
+cp .dev.vars.example .dev.vars
 pnpm start              # starts at http://localhost:8787
 ```
 

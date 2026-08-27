@@ -1,0 +1,7 @@
+# Shared secret required on every request (X-Buffer-Auth header).
+# In production: wrangler secret put BUFFER_AUTH_TOKEN
+BUFFER_AUTH_TOKEN=local-dev-token
+
+# Comma-separated allowlist of provider hosts the buffer may fetch.
+# "localhost" is only for the local mock provider used by the test scripts.
+PROVIDER_ALLOWED_HOSTS=api.openai.com,api.anthropic.com,localhost

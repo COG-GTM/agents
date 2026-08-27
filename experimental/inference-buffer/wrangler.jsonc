@@ -2,6 +2,7 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "inference-buffer",
   "main": "src/index.ts",
+  "workers_dev": false,
   "compatibility_date": "2026-06-11",
   "compatibility_flags": ["nodejs_compat"],
   "ai": { "binding": "AI", "remote": true },
@@ -18,5 +19,8 @@
       "new_sqlite_classes": ["InferenceBuffer"],
       "tag": "v1"
     }
-  ]
+  ],
+  "secrets": {
+    "required": ["BUFFER_AUTH_TOKEN"]
+  }
 }

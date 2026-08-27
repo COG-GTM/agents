@@ -84,6 +84,17 @@
   // e.g. "https://agent-think.<account>.workers.dev" or a custom route. The
   // worker can't reliably know its own external hostname (custom domains), so
   // this is configured, not derived.
+  //
+  // The browser surface (/agents/* and /api/*) is authenticated by the worker
+  // itself: it verifies the Cloudflare Access assertion (signature, aud, iss,
+  // exp) instead of trusting the edge policy alone. Both vars below MUST be set
+  // for the deployment — the surface fails CLOSED (503) without them:
+  //   ACCESS_TEAM_DOMAIN  "<team>.cloudflareaccess.com"
+  //   ACCESS_AUD          the Access application's Application Audience tag
+  //   ACCESS_OPERATORS    optional comma-separated email allowlist; only these
+  //                       identities may drive runs (failed-run continuations)
+  // Set them with `wrangler deploy --var` / the dashboard so the tag and team
+  // domain are not baked into this public example config.
   "vars": {
     "PUBLIC_BASE_URL": "https://agent-think.agents-b8a.workers.dev"
   },

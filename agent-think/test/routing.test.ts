@@ -1,5 +1,7 @@
 import { SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { accessJwksHandler, mintAccessToken } from "./access-fixture";
+import { server } from "./server";
 
 // Fast, in-isolate coverage of the worker's HTTP surface (src/index.ts default
 // fetch). These paths run entirely inside the isolate — no container, no
@@ -8,6 +10,14 @@ import { describe, expect, it } from "vitest";
 // to the e2e suite. SELF drives the real worker exactly as deployed, with the
 // real bindings from wrangler.jsonc.
 describe("agent-think HTTP surface", () => {
+  beforeEach(async () => {
+    server.use(await accessJwksHandler());
+  });
+
+  async function accessHeaders(): Promise<Record<string, string>> {
+    return { "cf-access-jwt-assertion": await mintAccessToken() };
+  }
+
   it("GET / serves the command-center SPA (assets layer)", async () => {
     // The root is the command center: `/` is not in run_worker_first, so the
     // assets layer serves the built index.html directly and the SPA routes
@@ -43,12 +53,39 @@ describe("agent-think HTTP surface", () => {
     expect(res.status).toBe(404);
   });
 
+  it("rejects unauthenticated /api/* requests", async () => {
+    // The worker authenticates its own browser surface; the Access edge policy
+    // is not the only gate.
+    const res = await SELF.fetch("https://agent-think.test/api/command-center");
+    expect(res.status).toBe(401);
+  });
+
+  it("rejects an /agents/* request with no Access assertion", async () => {
+    // This is the transport into the ThinkAgent DO. Without a verified
+    // assertion it must be refused before any DO state is touched.
+    const res = await SELF.fetch(
+      "https://agent-think.test/agents/think-agent/cloudflare-agents-1/get-messages"
+    );
+    expect(res.status).toBe(401);
+  });
+
+  it("rejects an /agents/* request with a forged Access assertion", async () => {
+    const res = await SELF.fetch(
+      "https://agent-think.test/agents/think-agent/cloudflare-agents-1/get-messages",
+      { headers: { "cf-access-jwt-assertion": "not.a.jwt" } }
+    );
+    expect(res.status).toBe(403);
+  });
+
   it("rejects cross-origin command-center continuation requests", async () => {
     const res = await SELF.fetch(
       "https://agent-think.test/api/command-center/continue/cloudflare-agents-1",
       {
         method: "POST",
-        headers: { origin: "https://attacker.example" }
+        headers: {
+          ...(await accessHeaders()),
+          origin: "https://attacker.example"
+        }
       }
     );
     expect(res.status).toBe(403);
@@ -59,7 +96,10 @@ describe("agent-think HTTP surface", () => {
       "https://agent-think.test/api/command-center/continue/cloudflare-agents-1",
       {
         method: "POST",
-        headers: { origin: "https://agent-think.test" }
+        headers: {
+          ...(await accessHeaders()),
+          origin: "https://agent-think.test"
+        }
       }
     );
     expect(res.status).toBe(404);

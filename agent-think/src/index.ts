@@ -17,6 +17,13 @@
  *      (and the container `/ws` upgrade) work. No issue ingress over
  *      HTTP; that only comes through `dispatch`.
  *
+ * The browser-facing surface (`/agents/*` and `/api/*`) is authenticated by
+ * the worker itself: every request must carry an Access assertion this worker
+ * verifies (see ./access), so the DO is not exposed when the edge policy is
+ * bypassed or misconfigured. The `/agents/*` transport is additionally
+ * read-only — ThinkAgent drops client messages that would start or steer a
+ * turn, because a turn holds container bash and App-authenticated git.
+ *
  * The ThinkAgent class and the Workspace loopback proxies are
  * re-exported so the runtime can find them by class name (DO /
  * container bindings in wrangler.jsonc). There is no Workflow: the
@@ -24,6 +31,7 @@
  */
 
 import { getAgentByName, routeAgentRequest } from "agents";
+import { accessDeniedResponse, authorizeAccessRequest } from "./access";
 import {
   type AgentThinkEnv,
   type AgentThinkSubmissionStatus,
@@ -239,9 +247,23 @@ export default {
       }
     }
 
+    // Everything below is browser-facing: authenticate it here rather than
+    // trusting the Access edge policy alone.
+    const isBrowserSurface =
+      url.pathname.startsWith("/api/") || url.pathname.startsWith("/agents/");
+
     const continuation = url.pathname.match(
       /^\/api\/command-center\/continue\/([^/]+)$/
     );
+    if (isBrowserSurface) {
+      // A continuation starts a run (container + App-authenticated git), so it
+      // also requires an operator identity when an allowlist is configured.
+      const auth = await authorizeAccessRequest(request, env, {
+        requireOperator: request.method === "POST" && Boolean(continuation)
+      });
+      if (!auth.ok) return accessDeniedResponse(auth);
+    }
+
     if (request.method === "POST" && continuation) {
       if (request.headers.get("origin") !== url.origin) {
         return Response.json(
@@ -301,7 +323,19 @@ export default {
 
     // The agents WebSocket transport lives under /agents/*; route it to
     // the ThinkAgent DO so the thread UI can stream the live message log.
-    const routed = await routeAgentRequest(request, env);
+    // The hooks re-verify the assertion inside the SDK's own routing (the
+    // check above covers the same requests; these keep the guarantee if the
+    // routing shape ever changes) before any DO state is touched.
+    const routed = await routeAgentRequest(request, env, {
+      onBeforeConnect: async (connectRequest) => {
+        const auth = await authorizeAccessRequest(connectRequest, env);
+        return auth.ok ? undefined : accessDeniedResponse(auth);
+      },
+      onBeforeRequest: async (agentRequest) => {
+        const auth = await authorizeAccessRequest(agentRequest, env);
+        return auth.ok ? undefined : accessDeniedResponse(auth);
+      }
+    });
     if (routed) return routed;
 
     // SPA fallback: `/` (the command center) and /thread/:session are

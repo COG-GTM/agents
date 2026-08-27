@@ -36,10 +36,7 @@ import type {
   ExtensionToolDescriptor,
   ExtensionPermissionPolicy
 } from "./types";
-import {
-  isHostAllowed,
-  normalizeAllowedHosts
-} from "./network-gate";
+import { isHostAllowed, normalizeAllowedHosts } from "./network-gate";
 
 /**
  * Sanitize a name for use as a tool name prefix.
@@ -173,11 +170,18 @@ export class ExtensionManager {
 
     for (const persisted of entries.values()) {
       if (this.#extensions.has(persisted.manifest.name)) continue;
-      await this.#loadInternal(
-        persisted.manifest,
-        persisted.source,
-        persisted.trusted ?? false
-      );
+      try {
+        await this.#loadInternal(
+          persisted.manifest,
+          persisted.source,
+          persisted.trusted ?? false
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.warn(
+          `Failed to restore extension "${persisted.manifest.name}": ${message}. Its tools are unavailable this session.`
+        );
+      }
     }
   }
 

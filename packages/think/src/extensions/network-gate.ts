@@ -19,7 +19,12 @@ export type NetworkGateLoopbackProps = {
 };
 
 function looksLikeHostname(hostname: string): boolean {
-  if (!hostname || hostname.length > 253 || hostname.includes(":")) return false;
+  if (
+    !hostname ||
+    hostname.length > 253 ||
+    hostname.includes(":")
+  )
+    return false;
   return hostname.split(".").every((label) => {
     return (
       label.length > 0 &&
@@ -57,9 +62,7 @@ export function normalizeAllowedHost(entry: string): string | null {
 }
 
 /** Normalize, discard invalid entries, and deduplicate host patterns. */
-export function normalizeAllowedHosts(
-  entries: string[] | undefined
-): string[] {
+export function normalizeAllowedHosts(entries: string[] | undefined): string[] {
   return [
     ...new Set(
       (entries ?? []).flatMap((entry) => {

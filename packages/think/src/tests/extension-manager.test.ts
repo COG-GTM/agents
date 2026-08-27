@@ -4,7 +4,7 @@
  *
  * Uses vitest-pool-workers with a real WorkerLoader binding.
  */
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { ExtensionManager, sanitizeName } from "../extensions/manager";
 import {
@@ -506,6 +506,60 @@ describe("ExtensionManager", () => {
   });
 
   describe("persistence and restore", () => {
+    it("should skip extensions that fail to restore and continue", async () => {
+      const store = new Map<string, unknown>();
+      const blockedManifest = makeManifest({
+        name: "blocked",
+        permissions: { network: ["example.com"] }
+      });
+      store.set("ext:blocked", {
+        manifest: blockedManifest,
+        source: GREET_EXTENSION_SOURCE
+      });
+      store.set("ext:healthy", {
+        manifest: makeManifest({ name: "healthy" }),
+        source: GREET_EXTENSION_SOURCE
+      });
+      const mockStorage = {
+        get: async (key: string) => store.get(key),
+        put: async (key: string, value: unknown) => {
+          store.set(key, value);
+        },
+        delete: async (key: string) => store.delete(key),
+        list: async (opts?: { prefix?: string }) => {
+          const result = new Map<string, unknown>();
+          for (const [k, v] of store) {
+            if (!opts?.prefix || k.startsWith(opts.prefix)) {
+              result.set(k, v);
+            }
+          }
+          return result;
+        }
+      } as unknown as DurableObjectStorage;
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const manager = new ExtensionManager({
+        loader: env.LOADER,
+        storage: mockStorage,
+        policy: { network: ["example.com"] }
+      });
+
+      try {
+        await expect(manager.restore()).resolves.toBeUndefined();
+        expect(manager.list().map((extension) => extension.name)).toEqual([
+          "healthy"
+        ]);
+        expect(store.has("ext:blocked")).toBe(true);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('Failed to restore extension "blocked":')
+        );
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("Its tools are unavailable this session")
+        );
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
     it("should restore extensions from storage after re-creation", async () => {
       // Simulate DO storage with a simple Map-backed mock
       const store = new Map<string, unknown>();

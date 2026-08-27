@@ -27,7 +27,7 @@ cp .env.example .env  # add your API keys
 npm start
 ```
 
-Workers AI works automatically (uses the `AI` binding). OpenAI and Anthropic require API keys in `.env`.
+Workers AI works automatically (uses the `AI` binding). OpenAI and Anthropic require API keys in `.env`. The inference buffer also requires the `BUFFER_AUTH_TOKEN` secret (`wrangler secret put BUFFER_AUTH_TOKEN`).
 
 ## Testing recovery
 

@@ -30,6 +30,10 @@
     }
   ],
   "secrets": {
-    "required": ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"]
+    "required": [
+      "OPENAI_API_KEY",
+      "ANTHROPIC_API_KEY",
+      "BUFFER_AUTH_TOKEN"
+    ]
   }
 }

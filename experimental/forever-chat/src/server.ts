@@ -423,7 +423,7 @@ export class ForeverChatAgent extends AIChatAgent<Env, AgentState> {
     bufferId: string
   ): Promise<{ status: string; chunkCount: number }> {
     const res = await this.env.INFERENCE_BUFFER.fetch(
-      new Request(`https://buffer/status?id=${bufferId}`)
+      this._bufferRequest(`https://buffer/status?id=${bufferId}`)
     );
     return (await res.json()) as { status: string; chunkCount: number };
   }
@@ -436,15 +436,23 @@ export class ForeverChatAgent extends AIChatAgent<Env, AgentState> {
     // /drain snapshots what's stored — safe for still-streaming or interrupted
     const endpoint = isComplete ? "resume" : "drain";
     const res = await this.env.INFERENCE_BUFFER.fetch(
-      new Request(`https://buffer/${endpoint}?id=${bufferId}&from=0`)
+      this._bufferRequest(`https://buffer/${endpoint}?id=${bufferId}&from=0`)
     );
     return res.text();
   }
 
   private async _ackBuffer(bufferId: string): Promise<void> {
     await this.env.INFERENCE_BUFFER.fetch(
-      new Request(`https://buffer/ack?id=${bufferId}`, { method: "POST" })
+      this._bufferRequest(`https://buffer/ack?id=${bufferId}`, {
+        method: "POST"
+      })
     );
+  }
+
+  private _bufferRequest(input: string, init?: RequestInit): Request {
+    const headers = new Headers(init?.headers);
+    headers.set("X-Buffer-Auth", this.env.BUFFER_AUTH_TOKEN);
+    return new Request(input, { ...init, headers });
   }
 
   /**
@@ -597,9 +605,12 @@ export class ForeverChatAgent extends AIChatAgent<Env, AgentState> {
 
     const url = new URL(proxyRequest.url);
     url.searchParams.set("id", bufferId);
+    const request = new Request(url.toString(), proxyRequest);
+    const headers = new Headers(request.headers);
+    headers.set("X-Buffer-Auth", this.env.BUFFER_AUTH_TOKEN);
 
     return this.env.INFERENCE_BUFFER.fetch(
-      new Request(url.toString(), proxyRequest)
+      new Request(request, { headers })
     );
   }
 

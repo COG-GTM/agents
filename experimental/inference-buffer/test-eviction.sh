@@ -6,11 +6,14 @@
 # After the provider finishes, the restarted caller resumes and gets everything
 # it missed. Provider called exactly once, zero wasted tokens.
 #
-# Prerequisites: buffer worker running at localhost:8686
+# Prerequisites: buffer worker running at localhost:8686 with .dev.vars
+#   setting BUFFER_AUTH_TOKEN and PROVIDER_ALLOWED_HOSTS=localhost
 #   cd experimental/inference-buffer && npm run dev -- --port 8686
 set -euo pipefail
 
 BUFFER=http://localhost:8686
+# Must match BUFFER_AUTH_TOKEN in .dev.vars.
+BUFFER_AUTH_TOKEN="${BUFFER_AUTH_TOKEN:-local-dev-token}"
 BUF_ID="eviction-$(date +%s)"
 
 echo "=== 1. Start slow mock provider (10 chunks, 300ms apart) ==="
@@ -47,6 +50,7 @@ echo ""
 echo "=== 2. Start proxy, abort after ~1s (simulating DO eviction) ==="
 curl -sN \
   -X POST "$BUFFER/proxy?id=$BUF_ID" \
+  -H "X-Buffer-Auth: $BUFFER_AUTH_TOKEN" \
   -H "X-Provider-URL: http://localhost:9998/v1/chat/completions" \
   -H "Content-Type: application/json" \
   -d '{"model":"test","stream":true}' &
@@ -59,7 +63,8 @@ wait $CURL_PID 2>/dev/null || true
 
 echo ""
 echo "=== 3. Check status right after 'eviction' ==="
-curl -s "$BUFFER/status?id=$BUF_ID" | python3 -m json.tool
+curl -s "$BUFFER/status?id=$BUF_ID" \
+  -H "X-Buffer-Auth: $BUFFER_AUTH_TOKEN" | python3 -m json.tool
 
 echo ""
 echo "=== 4. Wait for provider to finish streaming ==="
@@ -67,16 +72,19 @@ sleep 3
 
 echo ""
 echo "=== 5. Status after provider finished ==="
-curl -s "$BUFFER/status?id=$BUF_ID" | python3 -m json.tool
+curl -s "$BUFFER/status?id=$BUF_ID" \
+  -H "X-Buffer-Auth: $BUFFER_AUTH_TOKEN" | python3 -m json.tool
 
 echo ""
 echo "=== 6. Resume from chunk 3 (what the restarted DO would do) ==="
-curl -sN "$BUFFER/resume?id=$BUF_ID&from=3"
+curl -sN "$BUFFER/resume?id=$BUF_ID&from=3" \
+  -H "X-Buffer-Auth: $BUFFER_AUTH_TOKEN"
 
 echo ""
 echo ""
 echo "=== 7. Cleanup ==="
-curl -s -X POST "$BUFFER/ack?id=$BUF_ID" | python3 -m json.tool
+curl -s -X POST "$BUFFER/ack?id=$BUF_ID" \
+  -H "X-Buffer-Auth: $BUFFER_AUTH_TOKEN" | python3 -m json.tool
 
 kill $MOCK_PID 2>/dev/null || true
 echo ""

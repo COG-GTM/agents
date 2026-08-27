@@ -87,6 +87,18 @@ the container's coding filesystem.
   and comments are authored by agent-think[bot].
 - **Member-gated.** Only comment authors with OWNER / MEMBER / COLLABORATOR
   association can drive it (it runs code and opens PRs).
+- **The worker authenticates its own browser surface.** `/agents/*` and
+  `/api/*` require a Cloudflare Access assertion that the worker verifies
+  itself (RS256 signature against the team JWKS, plus `aud` / `iss` / `exp`) —
+  see `src/access.ts`. `ACCESS_TEAM_DOMAIN` + `ACCESS_AUD` must be set or the
+  surface answers 503; the optional `ACCESS_OPERATORS` allowlist gates the
+  run-driving continuation route. The Access edge policy is defence in depth,
+  not the only gate.
+- **`/agents/*` is a read-only thread transport.** Think acts on client-sent
+  `chat-request` messages, and a turn here holds container bash plus git
+  authenticated as the App — so ThinkAgent drops every client message that
+  would start or steer a turn or write agent state (`src/thread-transport.ts`).
+  Turns start only from `dispatch()` or an operator continuation.
 - **`dispatch()` does no container work.** gh-app calls it inside
   `ctx.waitUntil`, which the runtime cancels ~30s after the webhook response.
   Anything slow (container attach, gh auth) must live inside the durable turn,

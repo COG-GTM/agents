@@ -46,6 +46,8 @@ import {
   type RunTarget
 } from "./run-context";
 import { AGENT_THINK_MAX_STEPS, classifyTurnOutcome } from "./turn-outcome";
+import { rejectedThreadMessageType } from "./thread-transport";
+import type { Connection, WSMessage } from "agents";
 
 const CONTEXT_KEY = "agent-think-context";
 // resetSession aborts the isolate AFTER its RPC response has been delivered;
@@ -194,6 +196,22 @@ export class ThinkAgent extends ThinkBase {
     this.workspace = adaptToThinkWorkspace(() =>
       this.#getWorkspace()
     ) as unknown as ThinkWorkspaceLike;
+
+    // The /agents/* transport is a read-only thread viewer. Think installs its
+    // own onMessage wrapper in its constructor, which acts on client-initiated
+    // `chat-request` messages (persist client `messages`, run a turn) with no
+    // caller check; a turn here carries container bash and git authenticated as
+    // the agent-think App. Wrap Think's handler so those messages never reach
+    // it: turns start only from dispatch() or an operator continuation.
+    const inner = this.onMessage.bind(this);
+    this.onMessage = async (connection: Connection, message: WSMessage) => {
+      const rejected = rejectedThreadMessageType(message);
+      if (rejected) {
+        this.#log("transport-rejected", { type: rejected });
+        return;
+      }
+      return inner(connection, message);
+    };
 
     this.ctx.blockConcurrencyWhile(async () => {
       this.#context =

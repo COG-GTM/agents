@@ -48,8 +48,13 @@
     "run_worker_first": ["/thread/*", "/agents/*", "/api/*"]
   },
 
+  // The worker verifies the Cloudflare Access assertion on /agents/* and
+  // /api/* itself. These point at a team domain nothing resolves: the JWKS
+  // fetch is served by MSW (see test/access-fixture.ts).
   "vars": {
-    "PUBLIC_BASE_URL": "https://agent-think.test"
+    "PUBLIC_BASE_URL": "https://agent-think.test",
+    "ACCESS_TEAM_DOMAIN": "agent-think.cloudflareaccess.test",
+    "ACCESS_AUD": "test-access-aud"
   },
 
   "migrations": [

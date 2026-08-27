@@ -4,6 +4,7 @@ interface __BaseEnv_Env {
   AI: Ai;
   OPENAI_API_KEY: string;
   ANTHROPIC_API_KEY: string;
+  BUFFER_AUTH_TOKEN: string;
   ForeverChatAgent: DurableObjectNamespace<
     import("./src/server").ForeverChatAgent
   >;
@@ -24,6 +25,9 @@ type StringifyValues<EnvType extends Record<string, unknown>> = {
 };
 declare namespace NodeJS {
   interface ProcessEnv extends StringifyValues<
-    Pick<Cloudflare.Env, "OPENAI_API_KEY" | "ANTHROPIC_API_KEY">
+    Pick<
+      Cloudflare.Env,
+      "OPENAI_API_KEY" | "ANTHROPIC_API_KEY" | "BUFFER_AUTH_TOKEN"
+    >
   > {}
 }

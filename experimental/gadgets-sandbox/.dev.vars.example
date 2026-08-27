@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local development.
+# Shared access token required on every agent request.
+# For deploys: wrangler secret put SANDBOX_AUTH_TOKEN
+SANDBOX_AUTH_TOKEN=Token_goes_here

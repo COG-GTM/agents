@@ -44,6 +44,20 @@ function getMessageText(message: UIMessage): string {
 
 type ConnectionStatus = "connecting" | "connected" | "disconnected";
 
+// The server requires the shared SANDBOX_AUTH_TOKEN on every agent request.
+// Browsers can't set headers on WebSocket upgrades, so it travels as a
+// `?token=` query parameter.
+const TOKEN_STORAGE_KEY = "sandbox-auth-token";
+
+function getAuthToken(): string {
+  let token = sessionStorage.getItem(TOKEN_STORAGE_KEY);
+  if (!token) {
+    token = window.prompt("Enter the sandbox access token") ?? "";
+    if (token) sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+  }
+  return token;
+}
+
 function ConnectionIndicator({ status }: { status: ConnectionStatus }) {
   const dot =
     status === "connected"
@@ -212,8 +226,14 @@ function ChatPanel() {
 
   const agent = useAgent<SandboxState>({
     agent: "SandboxAgent",
+    query: useCallback(async () => ({ token: getAuthToken() }), []),
     onOpen: useCallback(() => setConnectionStatus("connected"), []),
-    onClose: useCallback(() => setConnectionStatus("disconnected"), []),
+    onClose: useCallback(() => {
+      // A rejected token would otherwise be retried forever — drop it so
+      // the next attempt re-prompts.
+      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+      setConnectionStatus("disconnected");
+    }, []),
     onError: useCallback(
       (error: Event) => console.error("WebSocket error:", error),
       []

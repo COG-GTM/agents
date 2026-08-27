@@ -70,8 +70,23 @@ Chain: `dynamic isolate → DatabaseLoopback → SandboxAgent → CustomerDataba
 ## Quick Start
 
 ```bash
+cp .dev.vars.example .dev.vars   # set SANDBOX_AUTH_TOKEN
 npm start
 ```
+
+## Authentication
+
+Every agent request (WebSocket and HTTP) must carry the shared
+`SANDBOX_AUTH_TOKEN` — as an `Authorization: Bearer` header or a `?token=`
+query parameter. The browser client prompts for the token on first connect.
+If the secret is not configured, all agent access is refused.
+
+- Local dev: put `SANDBOX_AUTH_TOKEN` in `.dev.vars`
+- Deploys: `wrangler secret put SANDBOX_AUTH_TOKEN`
+
+The database entry points are also constrained: `env.db.query()` accepts a
+single SELECT statement and `env.db.execute()` a single INSERT, UPDATE, or
+DELETE — no batched statements, DDL, PRAGMA, or ATTACH.
 
 ## Try It
 

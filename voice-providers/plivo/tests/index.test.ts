@@ -15,6 +15,8 @@ class FakeWebSocket {
   readyState = 1; // OPEN
   sent: unknown[] = [];
   closed = false;
+  closeCode: number | undefined;
+  closeReason: string | undefined;
   private handlers = new Map<string, Handler[]>();
 
   accept() {}
@@ -23,8 +25,10 @@ class FakeWebSocket {
     this.sent.push(data);
   }
 
-  close() {
+  close(code?: number, reason?: string) {
     this.closed = true;
+    this.closeCode = code;
+    this.closeReason = reason;
     this.readyState = 3; // CLOSED
   }
 
@@ -81,6 +85,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  lastPair = null;
 });
 
 // --- Test-local G.711 mulaw reference codec ---
@@ -130,10 +135,14 @@ interface Harness {
   response: Response;
 }
 
-function createHarness(options?: PlivoAdapterOptions): Harness {
+async function createHarness(
+  options?: PlivoAdapterOptions,
+  requestUrl = "https://example.com/plivo",
+  streamSecretBinding?: string
+): Promise<Harness> {
   const agentSocket = new FakeWebSocket();
   const idFromNameCalls: string[] = [];
-  const env = {
+  const env: Record<string, unknown> = {
     MyAgent: {
       idFromName(name: string) {
         idFromNameCalls.push(name);
@@ -146,10 +155,18 @@ function createHarness(options?: PlivoAdapterOptions): Harness {
       }
     }
   };
-  const request = new Request("https://example.com/plivo", {
+  if (streamSecretBinding) env.PLIVO_STREAM_SECRET = streamSecretBinding;
+  const request = new Request(requestUrl, {
     headers: { Upgrade: "websocket" }
   });
-  const response = PlivoAdapter.handleRequest(request, env, "MyAgent", options);
+  const response = await PlivoAdapter.handleRequest(
+    request,
+    env,
+    "MyAgent",
+    options?.allowUnauthenticated === undefined
+      ? { allowUnauthenticated: true, ...options }
+      : options
+  );
   if (!lastPair) throw new Error("WebSocketPair was not constructed");
   return {
     serverSocket: lastPair.server,
@@ -193,43 +210,142 @@ function sendMedia(harness: Harness, samples: Int16Array, track = "inbound") {
 }
 
 describe("PlivoAdapter.handleRequest", () => {
-  it("returns 426 when request is not a WebSocket upgrade", () => {
+  it("returns 426 when request is not a WebSocket upgrade", async () => {
     const request = new Request("https://example.com/plivo");
-    const response = PlivoAdapter.handleRequest(request, {}, "MyAgent");
+    const response = await PlivoAdapter.handleRequest(request, {}, "MyAgent");
     expect(response.status).toBe(426);
   });
 
-  it("accepts a WebSocket upgrade request", () => {
-    const { response } = createHarness();
+  it("accepts a WebSocket upgrade request", async () => {
+    const { response } = await createHarness();
     // In Workers the status would be 101; the Response patch substitutes 200.
     expect(response.status).not.toBe(426);
     expect(response.status).not.toBeGreaterThanOrEqual(400);
   });
 
+  it("returns 401 when no authentication is configured", async () => {
+    const request = new Request("https://example.com/plivo", {
+      headers: { Upgrade: "websocket" }
+    });
+    const response = await PlivoAdapter.handleRequest(request, {}, "MyAgent");
+    expect(response.status).toBe(401);
+    expect(lastPair).toBeNull();
+  });
+
+  it.each([
+    "https://example.com/plivo",
+    "https://example.com/plivo?token=wrong"
+  ])(
+    "returns 401 when the stream secret is set but the token is absent or wrong",
+    async (url) => {
+      const request = new Request(url, {
+        headers: { Upgrade: "websocket" }
+      });
+      const response = await PlivoAdapter.handleRequest(
+        request,
+        {},
+        "MyAgent",
+        { streamSecret: "correct" }
+      );
+      expect(response.status).toBe(401);
+      expect(lastPair).toBeNull();
+    }
+  );
+
+  it.each([
+    {
+      url: "https://example.com/plivo?token=correct",
+      headers: {}
+    },
+    {
+      url: "https://example.com/plivo",
+      headers: { Authorization: "Bearer correct" }
+    }
+  ])(
+    "accepts a matching stream secret from the query or Authorization header",
+    async ({ url, headers }) => {
+      const request = new Request(url, {
+        headers: {
+          Upgrade: "websocket",
+          ...headers
+        }
+      });
+      const response = await PlivoAdapter.handleRequest(
+        request,
+        {},
+        "MyAgent",
+        { streamSecret: "correct" }
+      );
+      expect(response.status).not.toBeGreaterThanOrEqual(400);
+      expect(lastPair).not.toBeNull();
+    }
+  );
+
+  it("uses the PLIVO_STREAM_SECRET env binding", async () => {
+    const { response } = await createHarness(
+      { allowUnauthenticated: false },
+      "https://example.com/plivo?token=from-env",
+      "from-env"
+    );
+    expect(response.status).not.toBeGreaterThanOrEqual(400);
+  });
+
+  it("rejects a connection when authorize returns false", async () => {
+    const request = new Request("https://example.com/plivo", {
+      headers: { Upgrade: "websocket" }
+    });
+    const response = await PlivoAdapter.handleRequest(request, {}, "MyAgent", {
+      authorize: () => false
+    });
+    expect(response.status).toBe(401);
+    expect(lastPair).toBeNull();
+  });
+
+  it("accepts a connection when authorize returns true", async () => {
+    const { response } = await createHarness({
+      authorize: () => true,
+      allowUnauthenticated: false
+    });
+    expect(response.status).not.toBeGreaterThanOrEqual(400);
+  });
+
   it("connects to the agent and sends start_call on start", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     expect(harness.agentSocket.jsonSent).toEqual([{ type: "start_call" }]);
   });
 
   it("uses the Plivo callId as the agent instance name by default", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness, "call-abc");
-    expect(harness.idFromNameCalls).toEqual(["call-abc"]);
+    expect(harness.idFromNameCalls).toEqual(["plivo-call-call-abc"]);
   });
 
   it("uses options.instanceName for the agent instance when given", async () => {
-    const harness = createHarness({ instanceName: "shared" });
+    const harness = await createHarness({ instanceName: "shared" });
     await startCall(harness, "call-abc");
     expect(harness.idFromNameCalls).toEqual(["shared"]);
   });
+
+  it.each(["../../other", "a b"])(
+    "rejects malformed call IDs without resolving a Durable Object",
+    async (callId) => {
+      const harness = await createHarness();
+      await startCall(harness, callId);
+      expect(harness.idFromNameCalls).toEqual([]);
+      expect(harness.serverSocket.closed).toBe(true);
+      expect(harness.serverSocket.closeCode).toBe(1008);
+    }
+  );
 
   it("logs and survives a missing DO namespace", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const request = new Request("https://example.com/plivo", {
       headers: { Upgrade: "websocket" }
     });
-    PlivoAdapter.handleRequest(request, {}, "MyAgent");
+    await PlivoAdapter.handleRequest(request, {}, "MyAgent", {
+      allowUnauthenticated: true
+    });
     if (!lastPair) throw new Error("WebSocketPair was not constructed");
     lastPair.server.emit("message", {
       data: JSON.stringify({
@@ -251,7 +367,7 @@ describe("PlivoAdapter.handleRequest", () => {
   });
 
   it("ignores binary frames and invalid JSON from Plivo", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     harness.serverSocket.emit("message", { data: new ArrayBuffer(4) });
     harness.serverSocket.emit("message", { data: "not json" });
@@ -259,21 +375,21 @@ describe("PlivoAdapter.handleRequest", () => {
     expect(harness.agentSocket.sent).toHaveLength(1);
   });
 
-  it("drops media that arrives before start", () => {
-    const harness = createHarness();
+  it("drops media that arrives before start", async () => {
+    const harness = await createHarness();
     sendMedia(harness, new Int16Array(160));
     expect(harness.agentSocket.sent).toHaveLength(0);
   });
 
   it("ignores media on non-inbound tracks", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     sendMedia(harness, new Int16Array(160), "outbound");
     expect(harness.agentSocket.binarySent).toHaveLength(0);
   });
 
   it("forwards dtmf events to the agent verbatim", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     const dtmf = {
       event: "dtmf",
@@ -286,7 +402,7 @@ describe("PlivoAdapter.handleRequest", () => {
   });
 
   it("sends end_call and closes the agent socket when Plivo disconnects", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     harness.serverSocket.emit("close");
     expect(harness.agentSocket.jsonSent).toContainEqual({ type: "end_call" });
@@ -294,7 +410,7 @@ describe("PlivoAdapter.handleRequest", () => {
   });
 
   it("closes the Plivo socket when the agent disconnects", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     harness.agentSocket.emit("close");
     expect(harness.serverSocket.closed).toBe(true);
@@ -303,7 +419,7 @@ describe("PlivoAdapter.handleRequest", () => {
 
 describe("inbound audio path (mulaw 8kHz → PCM 16kHz)", () => {
   it("decodes, upsamples, and forwards inbound audio to the agent", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     sendMedia(harness, new Int16Array(160)); // 20ms of silence at 8kHz
     expect(harness.agentSocket.binarySent).toHaveLength(1);
@@ -313,7 +429,7 @@ describe("inbound audio path (mulaw 8kHz → PCM 16kHz)", () => {
   });
 
   it("round-trips a constant tone within mulaw quantization error", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     const amplitude = 10_000;
     sendMedia(harness, new Int16Array(160).fill(amplitude));
@@ -327,7 +443,7 @@ describe("inbound audio path (mulaw 8kHz → PCM 16kHz)", () => {
 
 describe("outbound audio path (PCM 16kHz → mulaw 8kHz playAudio)", () => {
   it("downsamples, encodes, and wraps agent audio in playAudio", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     const amplitude = 10_000;
     const pcm = new Int16Array(320).fill(amplitude);
@@ -352,8 +468,8 @@ describe("outbound audio path (PCM 16kHz → mulaw 8kHz playAudio)", () => {
     }
   });
 
-  it("ignores agent audio that arrives before start", () => {
-    const harness = createHarness();
+  it("ignores agent audio that arrives before start", async () => {
+    const harness = await createHarness();
     // Emit on a socket that was never connected — nothing should reach Plivo.
     harness.agentSocket.emit("message", { data: new ArrayBuffer(8) });
     expect(harness.serverSocket.jsonSent).toHaveLength(0);
@@ -362,7 +478,7 @@ describe("outbound audio path (PCM 16kHz → mulaw 8kHz playAudio)", () => {
 
 describe("agent JSON messages → Plivo checkpoints", () => {
   it("forwards transcript and status messages as checkpoint events", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     const transcript = { type: "transcript", text: "hello" };
     harness.agentSocket.emit("message", { data: JSON.stringify(transcript) });
@@ -376,7 +492,7 @@ describe("agent JSON messages → Plivo checkpoints", () => {
   });
 
   it("ignores non-JSON agent messages", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     harness.agentSocket.emit("message", { data: "not json" });
     expect(harness.serverSocket.jsonSent).toHaveLength(0);
@@ -399,7 +515,7 @@ describe("barge-in", () => {
     h.agentSocket.emit("message", { data: agentChunk() });
 
   it("does not send clearAudio for silent inbound audio", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     speak(harness);
     sendMedia(harness, new Int16Array(160));
@@ -409,7 +525,7 @@ describe("barge-in", () => {
   });
 
   it("does not barge in when the agent is not speaking", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     // No agent audio sent — loud caller frames must NOT trigger clearAudio.
     for (let i = 0; i < 5; i++) sendMedia(harness, loud);
@@ -417,7 +533,7 @@ describe("barge-in", () => {
   });
 
   it("requires sustained speech (debounce) before barging in", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     speak(harness);
     sendMedia(harness, loud);
@@ -428,7 +544,7 @@ describe("barge-in", () => {
   });
 
   it("does not re-fire clearAudio while still gated", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     speak(harness);
     for (let i = 0; i < 6; i++) sendMedia(harness, loud);
@@ -436,7 +552,7 @@ describe("barge-in", () => {
   });
 
   it("still forwards inbound audio to the agent regardless of gating", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     speak(harness);
     sendMedia(harness, loud);
@@ -445,7 +561,7 @@ describe("barge-in", () => {
   });
 
   it("holds stale audio until the agent confirms interruption", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     speak(harness); // playAudio #1
     expect(playAudios(harness)).toHaveLength(1);
@@ -467,7 +583,7 @@ describe("barge-in", () => {
   it.each(["listening", "thinking"])(
     "releases the audio gate at the %s status boundary",
     async (status) => {
-      const harness = createHarness();
+      const harness = await createHarness();
       await startCall(harness);
       speak(harness);
       for (let i = 0; i < 3; i++) sendMedia(harness, loud);
@@ -482,7 +598,7 @@ describe("barge-in", () => {
   );
 
   it("requires a fresh burst to barge in again after un-gating", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     speak(harness);
     for (let i = 0; i < 3; i++) sendMedia(harness, loud); // fires once
@@ -498,7 +614,7 @@ describe("barge-in", () => {
   });
 
   it("clears Plivo when the agent detects an interrupt", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     speak(harness);
     harness.agentSocket.emit("message", {
@@ -508,7 +624,7 @@ describe("barge-in", () => {
   });
 
   it("keeps barge-in armed for the duration of queued audio", async () => {
-    const harness = createHarness();
+    const harness = await createHarness();
     await startCall(harness);
     vi.useFakeTimers();
     vi.setSystemTime(0);

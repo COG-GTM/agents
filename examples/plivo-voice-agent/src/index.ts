@@ -108,10 +108,19 @@ export default {
     const url = new URL(request.url);
 
     if (url.pathname === "/answer") {
+      if (!env.PLIVO_STREAM_SECRET) {
+        return new Response(
+          "PLIVO_STREAM_SECRET is not configured. Set it with " +
+            "`wrangler secret put PLIVO_STREAM_SECRET`.",
+          { status: 500 }
+        );
+      }
       // The Plivo application and number are provisioned at deploy time
       // (pnpm run deploy / pnpm run dev), so this just hands Plivo the audio
       // stream URL to open.
-      const wsUrl = `wss://${url.host}/plivo`;
+      const wsUrl = `wss://${url.host}/plivo?token=${encodeURIComponent(
+        env.PLIVO_STREAM_SECRET
+      )}`;
       const xml = `<Response><Stream keepCallAlive="true" bidirectional="true" contentType="audio/x-mulaw;rate=8000">${wsUrl}</Stream></Response>`;
       return new Response(xml, {
         headers: { "Content-Type": "application/xml" }
@@ -119,7 +128,7 @@ export default {
     }
 
     if (url.pathname === "/plivo") {
-      return PlivoAdapter.handleRequest(
+      return await PlivoAdapter.handleRequest(
         request,
         env as unknown as Record<string, unknown>,
         "MyVoiceAgent"

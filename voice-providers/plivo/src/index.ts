@@ -24,7 +24,9 @@
  * export default {
  *   async fetch(request: Request, env: Env) {
  *     if (new URL(request.url).pathname === "/plivo") {
- *       return PlivoAdapter.handleRequest(request, env, "MyAgent");
+ *       // Authenticated with the PLIVO_STREAM_SECRET binding; the stream URL
+ *       // handed to Plivo must carry it as `?token=<secret>`.
+ *       return await PlivoAdapter.handleRequest(request, env, "MyAgent");
  *     }
  *     return routeAgentRequest(request, env);
  *   }
@@ -33,6 +35,11 @@
  */
 
 import { logVoiceError } from "@cloudflare/voice/errors";
+import {
+  authenticatePlivoConnection,
+  callInstanceName,
+  type PlivoConnectionAuthOptions
+} from "./connection-auth.js";
 import {
   meanSquaredEnergy,
   mulawBase64ToPcm16,
@@ -45,11 +52,13 @@ import type {
 } from "./types.js";
 
 export { setupPlivoApplication, type PlivoSetupConfig } from "./setup.js";
+export type { PlivoConnectionAuthOptions } from "./connection-auth.js";
 
-export interface PlivoAdapterOptions {
+export interface PlivoAdapterOptions extends PlivoConnectionAuthOptions {
   /**
    * Instance name for the VoiceAgent Durable Object.
-   * Defaults to the Plivo Call ID (each call gets its own agent instance).
+   * Defaults to a namespaced form of the Plivo Call ID (each call gets its own
+   * agent instance).
    */
   instanceName?: string;
 }
@@ -75,15 +84,28 @@ export class PlivoAdapter {
    * Handle an incoming Plivo audio streaming WebSocket connection.
    * Routes the audio to a VoiceAgent Durable Object.
    */
-  static handleRequest(
+  static async handleRequest(
     request: Request,
     env: object,
     agentName: string,
     options?: PlivoAdapterOptions
-  ): Response {
+  ): Promise<Response> {
     const upgradeHeader = request.headers.get("Upgrade");
     if (!upgradeHeader || upgradeHeader.toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket upgrade", { status: 426 });
+    }
+
+    // Authenticate before a socket exists — an unauthenticated caller must
+    // never reach a VoiceAgent instance.
+    const rejection = await authenticatePlivoConnection(request, env, options);
+    if (rejection) {
+      logVoiceError({
+        component: "PlivoAdapter",
+        stage: "connection",
+        message: "Rejected unauthenticated Plivo stream connection",
+        error: new Error(`Stream connection rejected with ${rejection.status}`)
+      });
+      return rejection;
     }
 
     const { 0: plivoSocket, 1: serverSocket } = new WebSocketPair();
@@ -249,7 +271,17 @@ export class PlivoAdapter {
           streamId = startMsg.start.streamId;
 
           const instanceId =
-            options?.instanceName ?? startMsg.start.callId ?? "default";
+            options?.instanceName ?? callInstanceName(startMsg.start.callId);
+          if (!instanceId) {
+            logVoiceError({
+              component: "PlivoAdapter",
+              stage: "connection",
+              message: "Rejected stream start with a malformed call ID",
+              error: new Error("start.callId is missing or malformed")
+            });
+            serverSocket.close(1008, "Invalid call ID");
+            break;
+          }
           await connectToAgent(instanceId);
           break;
         }

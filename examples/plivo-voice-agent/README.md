@@ -46,7 +46,13 @@ cd examples/plivo-voice-agent
 cp .env.example .env
 ```
 
-Fill in `.env` with the values from [cx.plivo.com](https://cx.plivo.com) → Account → Overview. The phone number uses E.164 format, e.g. `+12025551234`. The deploy and dev commands read `.env` to provision Plivo — the Worker itself stores no Plivo secrets.
+Fill in `.env` with the values from [cx.plivo.com](https://cx.plivo.com) → Account → Overview. The phone number uses E.164 format, e.g. `+12025551234`. The deploy and dev commands read `.env` to provision Plivo. Set the stream secret on the Worker before deploying:
+
+```bash
+wrangler secret put PLIVO_STREAM_SECRET
+```
+
+The `/answer` handler includes this secret in the WebSocket URL that it gives Plivo, and the `/plivo` adapter route validates it.
 
 ### 3. Deploy
 

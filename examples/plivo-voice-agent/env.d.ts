@@ -3,6 +3,7 @@
 interface __BaseEnv_Env {
   AI: Ai;
   MyVoiceAgent: DurableObjectNamespace<import("./src/index").MyVoiceAgent>;
+  PLIVO_STREAM_SECRET: string;
 }
 declare namespace Cloudflare {
   interface GlobalProps {

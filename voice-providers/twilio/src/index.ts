@@ -26,7 +26,7 @@
  *   async fetch(request, env) {
  *     // Twilio sends WebSocket connections to your stream URL
  *     if (new URL(request.url).pathname === "/twilio") {
- *       return TwilioAdapter.handleRequest(request, env, "MyAgent");
+ *       return await TwilioAdapter.handleRequest(request, env, "MyAgent");
  *     }
  *     return routeAgentRequest(request, env);
  *   }
@@ -35,6 +35,13 @@
  */
 
 import { logVoiceError } from "@cloudflare/voice/errors";
+import {
+  authenticateTwilioConnection,
+  callInstanceName,
+  type TwilioConnectionAuthOptions
+} from "./connection-auth.js";
+
+export type { TwilioConnectionAuthOptions } from "./connection-auth.js";
 
 // --- Audio conversion utilities ---
 
@@ -160,10 +167,11 @@ interface TwilioMediaMessage {
 
 // --- Adapter ---
 
-export interface TwilioAdapterOptions {
+export interface TwilioAdapterOptions extends TwilioConnectionAuthOptions {
   /**
    * Instance name for the VoiceAgent Durable Object.
-   * If not provided, uses the Twilio Call SID (each call gets its own agent instance).
+   * If not provided, uses a namespaced Twilio Call SID (each call gets its own
+   * agent instance).
    */
   instanceName?: string;
 }
@@ -189,22 +197,35 @@ export class TwilioAdapter {
    * export default {
    *   async fetch(request, env) {
    *     if (new URL(request.url).pathname === "/twilio") {
-   *       return TwilioAdapter.handleRequest(request, env, "MyAgent");
+   *       return await TwilioAdapter.handleRequest(request, env, "MyAgent");
    *     }
    *     return routeAgentRequest(request, env);
    *   }
    * };
    * ```
    */
-  static handleRequest(
+  static async handleRequest(
     request: Request,
     env: Record<string, unknown>,
     agentName: string,
     options?: TwilioAdapterOptions
-  ): Response {
+  ): Promise<Response> {
     const upgradeHeader = request.headers.get("Upgrade");
     if (!upgradeHeader || upgradeHeader.toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket upgrade", { status: 426 });
+    }
+
+    // Authenticate before a socket exists — an unauthenticated caller must
+    // never reach a VoiceAgent instance.
+    const rejection = await authenticateTwilioConnection(request, env, options);
+    if (rejection) {
+      logVoiceError({
+        component: "TwilioAdapter",
+        stage: "connection",
+        message: "Rejected unauthenticated Twilio stream connection",
+        error: new Error(`Stream connection rejected with ${rejection.status}`)
+      });
+      return rejection;
     }
 
     const { 0: twilioSocket, 1: serverSocket } = new WebSocketPair();
@@ -341,7 +362,17 @@ export class TwilioAdapter {
           streamSid = startMsg.streamSid;
           callSid = startMsg.start.callSid;
 
-          const instanceId = options?.instanceName ?? callSid ?? "default";
+          const instanceId = options?.instanceName ?? callInstanceName(callSid);
+          if (!instanceId) {
+            logVoiceError({
+              component: "TwilioAdapter",
+              stage: "connection",
+              message: "Rejected stream start with a malformed call SID",
+              error: new Error("start.callSid is missing or malformed")
+            });
+            serverSocket.close(1008, "Invalid call SID");
+            break;
+          }
           await connectToAgent(instanceId);
           break;
         }

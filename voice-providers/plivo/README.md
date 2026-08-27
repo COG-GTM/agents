@@ -46,7 +46,7 @@ export default {
     // Plivo fetches this when someone dials your number. Return XML that
     // tells Plivo to open an audio WebSocket to /plivo.
     if (url.pathname === "/answer") {
-      const wsUrl = `wss://${url.host}/plivo`;
+      const wsUrl = `wss://${url.host}/plivo?token=${encodeURIComponent(env.PLIVO_STREAM_SECRET)}`;
       const xml = `<Response><Stream keepCallAlive="true" bidirectional="true" contentType="audio/x-mulaw;rate=8000">${wsUrl}</Stream></Response>`;
       return new Response(xml, {
         headers: { "Content-Type": "application/xml" }
@@ -55,7 +55,7 @@ export default {
 
     // Plivo streams call audio here over a WebSocket.
     if (url.pathname === "/plivo") {
-      return PlivoAdapter.handleRequest(request, env, "MyAgent");
+      return await PlivoAdapter.handleRequest(request, env, "MyAgent");
     }
 
     return (
@@ -65,6 +65,28 @@ export default {
   }
 };
 ```
+
+## Security / Authentication
+
+The stream endpoint is closed by default. Configure one of these options:
+
+- `streamSecret`: a shared secret passed directly to `handleRequest`. If it is
+  omitted, the adapter reads the `PLIVO_STREAM_SECRET` binding from `env`.
+- `authorize`: an async or synchronous callback that approves the upgrade
+  request, taking precedence over `streamSecret`.
+- `allowUnauthenticated: true`: explicitly opens the endpoint for local demos
+  only. Do not use this in production.
+
+The stream URL must carry the shared secret as `?token=<secret>` (or the
+request may include an `Authorization: Bearer <secret>` header):
+
+```typescript
+const wsUrl =
+  `wss://${url.host}/plivo?token=${encodeURIComponent(env.PLIVO_STREAM_SECRET)}`;
+```
+
+`handleRequest` is asynchronous because authentication runs before a
+WebSocket is created. Await it from your Worker fetch handler.
 
 ### 2. Point Plivo at your Worker
 
@@ -96,7 +118,9 @@ PlivoAdapter.handleRequest(request, env, "MyAgent", {
 });
 ```
 
-By default, each phone call creates a new VoiceAgent instance (using the Plivo Call ID as the instance name). Set `instanceName` to route multiple calls to the same agent instance.
+By default, each phone call creates a new namespaced VoiceAgent instance
+(using `plivo-call-<callId>` as the instance name). Set `instanceName` to route
+multiple calls to the same agent instance.
 
 ## TTS output format
 
@@ -151,13 +175,15 @@ When the caller speaks while the agent is talking, the adapter sends `clearAudio
 
 `setupPlivoApplication` needs these to provision the application. They are used
 at deploy time only — the adapter Worker itself makes no Plivo REST calls at
-runtime, so it needs no Plivo secrets.
+runtime. The stream endpoint additionally needs `PLIVO_STREAM_SECRET` as
+described in [Security / Authentication](#security--authentication).
 
 | Variable             | Description                                       |
 | -------------------- | ------------------------------------------------- |
 | `PLIVO_AUTH_ID`      | Plivo Auth ID from cx.plivo.com                   |
 | `PLIVO_AUTH_TOKEN`   | Plivo Auth Token from cx.plivo.com                |
 | `PLIVO_PHONE_NUMBER` | Phone number in E.164 format, e.g. `+12025551234` |
+| `PLIVO_STREAM_SECRET` | Shared secret for inbound stream authentication   |
 
 ## Same agent, every channel
 

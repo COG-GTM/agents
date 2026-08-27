@@ -44,7 +44,7 @@ export default {
 
     // Twilio sends WebSocket connections to this path
     if (url.pathname === "/twilio") {
-      return TwilioAdapter.handleRequest(request, env, "MyAgent");
+      return await TwilioAdapter.handleRequest(request, env, "MyAgent");
     }
 
     // Normal agent routing for web clients
@@ -63,7 +63,7 @@ In your Twilio console, set up a TwiML Bin or webhook that streams media to your
 ```xml
 <Response>
   <Connect>
-    <Stream url="wss://your-worker.your-account.workers.dev/twilio" />
+    <Stream url="wss://your-worker.your-account.workers.dev/twilio?token=YOUR_STREAM_SECRET" />
   </Connect>
 </Response>
 ```
@@ -71,6 +71,27 @@ In your Twilio console, set up a TwiML Bin or webhook that streams media to your
 ### 3. Assign a phone number
 
 Attach the TwiML to a Twilio phone number. When someone calls that number, Twilio streams the audio to your Worker, which routes it to your VoiceAgent.
+
+## Security / Authentication
+
+The stream endpoint is closed by default. Configure one of these options:
+
+- `streamSecret`: a shared secret passed directly to `handleRequest`. If it is
+  omitted, the adapter reads the `TWILIO_STREAM_SECRET` binding from `env`.
+- `authorize`: an async or synchronous callback that approves the upgrade
+  request, taking precedence over `streamSecret`.
+- `allowUnauthenticated: true`: explicitly opens the endpoint for local demos
+  only. Do not use this in production.
+
+The stream URL must carry the shared secret as `?token=<secret>` (or the
+request may include an `Authorization: Bearer <secret>` header):
+
+```xml
+<Stream url="wss://your-worker.your-account.workers.dev/twilio?token=YOUR_STREAM_SECRET" />
+```
+
+`handleRequest` is asynchronous because authentication runs before a
+WebSocket is created. Await it from your Worker fetch handler.
 
 ## Options
 
@@ -81,7 +102,9 @@ TwilioAdapter.handleRequest(request, env, "MyAgent", {
 });
 ```
 
-By default, each phone call creates a new VoiceAgent instance (using the Twilio Call SID as the instance name). Set `instanceName` to route multiple calls to the same agent instance.
+By default, each phone call creates a new namespaced VoiceAgent instance
+(using `twilio-call-<callSid>` as the instance name). Set `instanceName` to
+route multiple calls to the same agent instance.
 
 ## Limitations
 

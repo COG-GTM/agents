@@ -89,6 +89,22 @@ describe("/agents/* and /api/* require a verified Access assertion", () => {
     expect(viaCookie.status).toBe(200);
   });
 
+  it("rejects a cross-origin upgrade carrying a valid assertion", async () => {
+    const token = await mintAccessJwt();
+    const foreign = await upgrade("/agents/command-center/main", {
+      "cf-access-jwt-assertion": token,
+      origin: "https://attacker.example"
+    });
+    expect(foreign.status).toBe(403);
+    const same = await upgrade("/agents/command-center/main", {
+      "cf-access-jwt-assertion": token,
+      origin: ORIGIN
+    });
+    expect(same.status).toBe(101);
+    (same.webSocket as WebSocket).accept();
+    (same.webSocket as WebSocket).close();
+  });
+
   it("does not route non-UI Durable Objects even when authenticated", async () => {
     const token = await mintAccessJwt();
     for (const binding of ["workspace-agent", "sandbox", "warm-pool"]) {

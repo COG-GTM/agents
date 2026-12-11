@@ -332,6 +332,14 @@ export default {
       if (!BROWSER_AGENT_BINDINGS.has(route.className)) {
         return new Response("not found", { status: 404 });
       }
+      // WebSockets skip CORS; refuse foreign pages riding the Access cookie.
+      const origin = req.headers.get("origin");
+      if (origin && origin !== url.origin) {
+        return Response.json(
+          { error: "same-origin request required" },
+          { status: 403 }
+        );
+      }
       const access = await verifyAccessRequest(
         req,
         env as unknown as AccessEnv

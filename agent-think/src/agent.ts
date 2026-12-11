@@ -207,8 +207,8 @@ export class ThinkAgent extends ThinkBase {
    * protocol onMessage wrapper during startup, before this hook runs; it
    * would act on client chat requests, tool results/approvals, clears, state
    * writes, and RPC. Wrap it so only stream-resume frames reach Think. Turns
-   * start solely from dispatch() or an operator continuation, both behind
-   * gh-app's member gate.
+   * start solely from dispatch() (behind gh-app's member gate) or an
+   * Access-authenticated, same-origin operator continuation.
    */
   override onStart(): void {
     const thinkOnMessage = this.onMessage.bind(this);

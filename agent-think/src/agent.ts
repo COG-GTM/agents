@@ -29,7 +29,8 @@ import type {
 import { skills, Think } from "@cloudflare/think";
 import type { WorkspaceAgent } from "./workspace-agent";
 import type { LanguageModel, ToolSet } from "ai";
-import { getAgentByName } from "agents";
+import { getAgentByName, type Connection, type WSMessage } from "agents";
+import { parseProtocolMessage } from "agents/chat";
 import type { CommandCenterAgent } from "./command-center";
 import { createAgentThinkModel } from "./model";
 import { createBashTool } from "./tools/bash";
@@ -199,6 +200,35 @@ export class ThinkAgent extends ThinkBase {
       this.#context =
         (await this.ctx.storage.get<RunContext>(CONTEXT_KEY)) ?? null;
     });
+  }
+
+  /**
+   * The /agents/* transport is a read-only viewer. Think installs its
+   * protocol onMessage wrapper during startup, before this hook runs; it
+   * would act on client chat requests, tool results/approvals, clears, state
+   * writes, and RPC. Wrap it so only stream-resume frames reach Think. Turns
+   * start solely from dispatch() or an operator continuation, both behind
+   * gh-app's member gate.
+   */
+  override onStart(): void {
+    const thinkOnMessage = this.onMessage.bind(this);
+    this.onMessage = async (connection: Connection, message: WSMessage) => {
+      const event =
+        typeof message === "string" ? parseProtocolMessage(message) : null;
+      if (
+        event?.type !== "stream-resume-request" &&
+        event?.type !== "stream-resume-ack"
+      ) {
+        this.#log("client-message-dropped", { type: event?.type ?? "other" });
+        return;
+      }
+      return thinkOnMessage(connection, message);
+    };
+    const thinkOnRequest = this.onRequest.bind(this);
+    this.onRequest = async (request: Request) =>
+      request.method === "GET" || request.method === "HEAD"
+        ? thinkOnRequest(request)
+        : new Response("method not allowed", { status: 405 });
   }
 
   #getWorkspace(): Promise<RemoteWorkspace> {

@@ -15,7 +15,9 @@
  *   2. `fetch` — a thin HTTP surface: `/` health text and
  *      `/agents/...` routed to the Think DO so the live thread UI
  *      (and the container `/ws` upgrade) work. No issue ingress over
- *      HTTP; that only comes through `dispatch`.
+ *      HTTP; that only comes through `dispatch`. `/agents/*` and `/api/*`
+ *      require a verified Cloudflare Access assertion (src/access.ts), and
+ *      only the ThinkAgent / CommandCenter DOs are routable from browsers.
  *
  * The ThinkAgent class and the Workspace loopback proxies are
  * re-exported so the runtime can find them by class name (DO /
@@ -38,6 +40,7 @@ import { CommandCenterAgent } from "./command-center";
 import { Sandbox } from "./sandbox";
 import { WarmPool } from "./warm-pool";
 import { primePool } from "./pool";
+import { type AccessEnv, verifyAccessRequest } from "./access";
 
 // WorkspaceAgent owns Workspace/VFS and its backend connection; ThinkAgent
 // owns only turn/transcript state. Sandbox is the container host the warm pool
@@ -67,6 +70,12 @@ export {
  * impersonate the triggering user. Branches, commits, and PRs are
  * authored by the app.
  */
+/** DO bindings the browser UI may reach over /agents/*. */
+const BROWSER_AGENT_BINDINGS: ReadonlySet<string> = new Set([
+  "ThinkAgent",
+  "CommandCenter"
+]);
+
 export interface DispatchInput {
   repo: string;
   issueNumber: number;
@@ -239,6 +248,19 @@ export default {
       }
     }
 
+    if (url.pathname.startsWith("/api/")) {
+      const access = await verifyAccessRequest(
+        request,
+        env as unknown as AccessEnv
+      );
+      if (!access.ok) {
+        return Response.json(
+          { error: access.error },
+          { status: access.status }
+        );
+      }
+    }
+
     const continuation = url.pathname.match(
       /^\/api\/command-center\/continue\/([^/]+)$/
     );
@@ -301,7 +323,27 @@ export default {
 
     // The agents WebSocket transport lives under /agents/*; route it to
     // the ThinkAgent DO so the thread UI can stream the live message log.
-    const routed = await routeAgentRequest(request, env);
+    // Authenticate before any DO state is touched, and only route the
+    // bindings the UI needs (never WorkspaceAgent/Sandbox/WarmPool).
+    const authorizeAgentRoute = async (
+      req: Request,
+      route: { className: string }
+    ): Promise<Response | undefined> => {
+      if (!BROWSER_AGENT_BINDINGS.has(route.className)) {
+        return new Response("not found", { status: 404 });
+      }
+      const access = await verifyAccessRequest(
+        req,
+        env as unknown as AccessEnv
+      );
+      return access.ok
+        ? undefined
+        : Response.json({ error: access.error }, { status: access.status });
+    };
+    const routed = await routeAgentRequest(request, env, {
+      onBeforeConnect: authorizeAgentRoute,
+      onBeforeRequest: authorizeAgentRoute
+    });
     if (routed) return routed;
 
     // SPA fallback: `/` (the command center) and /thread/:session are

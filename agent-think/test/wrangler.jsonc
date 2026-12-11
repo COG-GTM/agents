@@ -49,7 +49,11 @@
   },
 
   "vars": {
-    "PUBLIC_BASE_URL": "https://agent-think.test"
+    "PUBLIC_BASE_URL": "https://agent-think.test",
+    // Access verification config; test/access-token.ts mints matching JWTs
+    // and serves the signing key from an MSW-mocked certs endpoint.
+    "ACCESS_TEAM_DOMAIN": "agent-think-test.cloudflareaccess.com",
+    "ACCESS_AUD": "agent-think-test-aud"
   },
 
   "migrations": [

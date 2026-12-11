@@ -51,6 +51,11 @@ export interface CommandCenterState {
 export class CommandCenterAgent extends Agent<Env, CommandCenterState> {
   initialState: CommandCenterState = { threads: {} };
 
+  /** Browser clients only observe; state changes come from server RPC. */
+  override shouldConnectionBeReadonly(): boolean {
+    return true;
+  }
+
   /** A dispatch landed for a session (new thread, or a re-mention). */
   async recordDispatch(input: {
     session: string;

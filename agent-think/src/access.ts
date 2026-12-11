@@ -33,20 +33,32 @@ const JWKS_TTL_MS = 10 * 60 * 1000;
 const JWKS_REFRESH_FLOOR_MS = 30 * 1000;
 const CLOCK_SKEW_S = 60;
 
-const jwksCache = new Map<string, { keys: AccessJwk[]; fetchedAt: number }>();
+// One shared (possibly in-flight) fetch per issuer: concurrent unknown-kid
+// requests reuse it, and a failed fetch is retried only after the floor.
+const jwksCache = new Map<
+  string,
+  { keys: Promise<AccessJwk[]>; fetchedAt: number }
+>();
 
-async function loadJwks(issuer: string, force: boolean): Promise<AccessJwk[]> {
+async function fetchJwks(issuer: string): Promise<AccessJwk[]> {
+  const res = await fetch(`${issuer}/cdn-cgi/access/certs`);
+  if (!res.ok) throw new Error(`Access certs fetch failed: ${res.status}`);
+  const body = (await res.json()) as { keys?: AccessJwk[] };
+  return Array.isArray(body.keys) ? body.keys : [];
+}
+
+function loadJwks(issuer: string, force: boolean): Promise<AccessJwk[]> {
   const cached = jwksCache.get(issuer);
   const age = cached ? Date.now() - cached.fetchedAt : Infinity;
   if (cached && age < (force ? JWKS_REFRESH_FLOOR_MS : JWKS_TTL_MS)) {
     return cached.keys;
   }
-  const res = await fetch(`${issuer}/cdn-cgi/access/certs`);
-  if (!res.ok) throw new Error(`Access certs fetch failed: ${res.status}`);
-  const body = (await res.json()) as { keys?: AccessJwk[] };
-  const keys = Array.isArray(body.keys) ? body.keys : [];
-  jwksCache.set(issuer, { keys, fetchedAt: Date.now() });
-  return keys;
+  const entry = { keys: fetchJwks(issuer), fetchedAt: Date.now() };
+  jwksCache.set(issuer, entry);
+  entry.keys.catch(() => {
+    entry.fetchedAt = Date.now() - JWKS_TTL_MS + JWKS_REFRESH_FLOOR_MS;
+  });
+  return entry.keys;
 }
 
 function base64UrlDecode(input: string): Uint8Array<ArrayBuffer> {

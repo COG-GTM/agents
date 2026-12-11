@@ -1,5 +1,6 @@
 import { SELF } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import { mintAccessJwt, serveAccessCerts } from "./access-token";
 
 // Fast, in-isolate coverage of the worker's HTTP surface (src/index.ts default
 // fetch). These paths run entirely inside the isolate — no container, no
@@ -8,6 +9,10 @@ import { describe, expect, it } from "vitest";
 // to the e2e suite. SELF drives the real worker exactly as deployed, with the
 // real bindings from wrangler.jsonc.
 describe("agent-think HTTP surface", () => {
+  beforeEach(() => {
+    serveAccessCerts();
+  });
+
   it("GET / serves the command-center SPA (assets layer)", async () => {
     // The root is the command center: `/` is not in run_worker_first, so the
     // assets layer serves the built index.html directly and the SPA routes
@@ -48,7 +53,10 @@ describe("agent-think HTTP surface", () => {
       "https://agent-think.test/api/command-center/continue/cloudflare-agents-1",
       {
         method: "POST",
-        headers: { origin: "https://attacker.example" }
+        headers: {
+          origin: "https://attacker.example",
+          "cf-access-jwt-assertion": await mintAccessJwt()
+        }
       }
     );
     expect(res.status).toBe(403);
@@ -59,7 +67,10 @@ describe("agent-think HTTP surface", () => {
       "https://agent-think.test/api/command-center/continue/cloudflare-agents-1",
       {
         method: "POST",
-        headers: { origin: "https://agent-think.test" }
+        headers: {
+          origin: "https://agent-think.test",
+          "cf-access-jwt-assertion": await mintAccessJwt()
+        }
       }
     );
     expect(res.status).toBe(404);

@@ -141,8 +141,9 @@ the container's coding filesystem.
   `cloudflared access login https://agent-think.agents-b8a.workers.dev` before
   curling it; thread links only work for people on the account's Access policy.
   The worker also verifies the Access JWT itself (`src/access.ts`) on
-  `/agents/*` and `/api/*`: set the `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` vars
-  for the Access application, or those routes fail closed with 503. Only the
+  `/agents/*` and `/api/*`: set `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` for the
+  Access application with `wrangler secret put` (dashboard plain-text vars are
+  wiped by `wrangler deploy`), or those routes fail closed with 503. Only the
   ThinkAgent and CommandCenter DOs are routable from the browser, and both
   transports are read-only: ThinkAgent drops every client frame except
   stream-resume, so turns only start via `dispatch()` or a continuation.

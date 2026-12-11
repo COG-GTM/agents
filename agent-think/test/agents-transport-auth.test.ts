@@ -179,6 +179,15 @@ describe("ThinkAgent transport is read-only", () => {
     ws.close();
   });
 
+  it("still serves the stored transcript to an authenticated viewer", async () => {
+    const res = await exports.default.fetch(
+      `${ORIGIN}/agents/think-agent/transport-read-${crypto.randomUUID()}/get-messages`,
+      { headers: { "cf-access-jwt-assertion": await mintAccessJwt() } }
+    );
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual([]);
+  });
+
   it("rejects non-GET HTTP requests to the ThinkAgent DO", async () => {
     const res = await exports.default.fetch(
       `${ORIGIN}/agents/think-agent/transport-http-${crypto.randomUUID()}`,
